@@ -31,6 +31,10 @@ inputs:
     description: 'Build the archive and upload it as a workflow artifact, publish nothing'
     required: false
     default: 'false'
+  build-only:
+    description: 'Build and attest a nightly, then stop: the caller publishes the archive itself from the archive output. Only valid with an empty version. This is how galette/nightly builds every plugin nightly in its own repository, which the attestation then names.'
+    required: false
+    default: 'false'
   token:
     description: 'Token used to publish the release'
     required: false
@@ -63,7 +67,14 @@ runs:
       shell: bash
       env:
         VERSION: ${{ inputs.version }}
+        BUILD_ONLY: ${{ inputs.build-only }}
       run: |
+        # A tag release is published from the plugin's own repository, where its
+        # page and its announcement live: only a nightly can be handed over.
+        if [ "$BUILD_ONLY" = "true" ] && [ -n "$VERSION" ]; then
+          echo "::error::build-only builds a nightly, it cannot be combined with version (${VERSION})"
+          exit 1
+        fi
         if [ -z "$VERSION" ]; then
           echo "mode=nightly" >> $GITHUB_OUTPUT
           echo "version=dev" >> $GITHUB_OUTPUT
@@ -485,7 +496,7 @@ runs:
     # excluded from releases/latest, and the plugin page keeps showing the
     # stable version.
     - name: Publish the nightly
-      if: steps.mode.outputs.mode == 'nightly' && inputs.dry-run != 'true'
+      if: steps.mode.outputs.mode == 'nightly' && inputs.dry-run != 'true' && inputs.build-only != 'true'
       shell: bash
       env:
         GH_TOKEN: ${{ inputs.token }}
