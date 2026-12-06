@@ -21,6 +21,7 @@ Plugin archives are published on GitHub only; nothing is uploaded to galette.eu 
 | `php-extensions` | No | `sodium` | PHP extensions needed to install them. |
 | `attest` | No | `true` | Attach a signed build provenance attestation. |
 | `dry-run` | No | `false` | Build the archive and upload it as a workflow artifact, publish nothing. |
+| `build-only` | No | `false` | Build and attest a nightly, publish nothing: the caller publishes the `archive` output itself. Refused with a `version`. |
 | `token` | No | `${{ github.token }}` | Token used to publish the release. |
 | `mastodon-token` | No | `''` | Access token of the account the release is announced on. Empty announces nothing, and is not an error. |
 | `mastodon-instance` | No | `''` | Host of that account's instance, e.g. `framapiaf.org`. |
@@ -203,6 +204,11 @@ gh attestation verify galette-plugin-oauth2-3.0.2.tar.bz2 --repo galette-plugins
   from the merged pull requests. The `nightly` tag follows the built commit, so the release's
   source links and that changelog's compare link point at what was actually built. Where a
   ruleset restricts tag pushes, the tag stays where it is and the run warns instead of failing.
+- `build-only` is what [galette/nightly](https://github.com/galette/nightly) uses: it checks
+  out each plugin's `develop` and publishes the archive in its own releases, so the plugin
+  repositories carry no rolling release and can keep immutable releases on. The attestation
+  then names `galette/nightly`, the repository whose workflow built the archive. Unlike
+  `dry-run`, the archive is attested and no workflow artifact is uploaded.
 - A rolling nightly needs mutable releases: its archive is replaced every night. If a
   repository enables immutable releases, the workflow stops with an explicit error naming the
   setting rather than letting the upload fail on an opaque API message. Tag releases are
