@@ -1,0 +1,40 @@
+name: Sync roadmap to Fider
+
+# Push the status of the roadmap cards (github.com/orgs/galette/projects/5)
+# to the Fider posts linked by their "Fider" field, and announce releases
+# on them. See bin/sync_fider.py.
+#
+# Secrets: ROADMAP_TOKEN (fine-grained, organization "Projects: read-only")
+# and FIDER_API_KEY (Fider administrator). Variable: FIDER_URL.
+
+on:
+  schedule:
+    - cron: '17 5 * * *'
+  workflow_dispatch:
+    inputs:
+      dry-run:
+        description: 'Only show the changes'
+        type: boolean
+        default: false
+
+permissions: {}
+
+concurrency:
+  group: sync-fider
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Sync
+        env:
+          ROADMAP_TOKEN: ${{ secrets.ROADMAP_TOKEN }}
+          FIDER_API_KEY: ${{ secrets.FIDER_API_KEY }}
+          FIDER_URL: ${{ vars.FIDER_URL }}
+          DRY_RUN: ${{ inputs.dry-run && '--dry-run' || '' }}
+        run: python3 bin/sync_fider.py $DRY_RUN

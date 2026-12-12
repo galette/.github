@@ -45,3 +45,26 @@ What the plugin provides:
 - its JavaScript, built by `npm run build` when `package.json` has such a script;
 - optionally a `tests/e2e/setup.sh`, run with bash from the plugin directory after the
   database is installed and before the fixtures are seeded, with `GALETTE_PATH` set to core.
+
+## Scheduled workflows
+
+### Roadmap to Fider
+
+[`.github/workflows/sync-fider.yml`](.github/workflows/sync-fider.yml) runs
+[`bin/sync_fider.py`](bin/sync_fider.py) every day. A card of the
+[roadmap](https://github.com/orgs/galette/projects/5) is linked to a post of
+[Fider](https://vote.galette.eu/) by its `Fider` field (post number or URL), filled in by
+hand. The post status then follows the card, so that its voters are notified:
+
+| Roadmap | Fider |
+|---------|-------|
+| Idea, Planned, On hold | `planned` |
+| In progress | `started` |
+| Done, Released | `completed` |
+
+Declined and duplicate posts are left alone. When a card is Released, an
+"Available in Galette X" comment is posted once. Nothing goes from Fider to the roadmap.
+
+It needs the `ROADMAP_TOKEN` secret (fine-grained, organization "Projects: read-only"),
+the `FIDER_API_KEY` secret (Fider administrator) and the `FIDER_URL` variable. Run it by
+hand with the `dry-run` input to see what would change.
