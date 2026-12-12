@@ -1,11 +1,12 @@
-name: Sync roadmap to Fider
+name: Sync Fider and issues
 
-# Push the status of the roadmap cards (github.com/orgs/galette/projects/5)
-# to the Fider posts linked by their "Fider" field, and announce releases
-# on them. See bin/sync_fider.py.
+# Keep the ideas posted on Fider and the issues of galette/galette in step:
+# an issue for each new idea, votes copied to the issue, issue state pushed
+# back to the idea, releases announced on it. See bin/sync_fider.py.
 #
-# Secrets: ROADMAP_TOKEN (fine-grained, organization "Projects: read-only")
-# and FIDER_API_KEY (Fider administrator). Variable: FIDER_URL.
+# Secrets: SYNC_TOKEN (fine-grained: "Issues: read and write" on
+# galette/galette, organization "Projects: read-only") and FIDER_API_KEY
+# (Fider administrator). Variables: FIDER_URL, VOTES_FIELD_ID (optional).
 
 on:
   schedule:
@@ -33,8 +34,9 @@ jobs:
 
       - name: Sync
         env:
-          ROADMAP_TOKEN: ${{ secrets.ROADMAP_TOKEN }}
+          SYNC_TOKEN: ${{ secrets.SYNC_TOKEN }}
           FIDER_API_KEY: ${{ secrets.FIDER_API_KEY }}
           FIDER_URL: ${{ vars.FIDER_URL }}
+          VOTES_FIELD_ID: ${{ vars.VOTES_FIELD_ID }}
           DRY_RUN: ${{ inputs.dry-run && '--dry-run' || '' }}
         run: python3 bin/sync_fider.py $DRY_RUN

@@ -15,31 +15,43 @@
 # You should have received a copy of the GNU General Public License
 # along with Galette. If not, see https://www.gnu.org/licenses/
 """
-Push the status of the roadmap cards to the Fider posts they are linked to.
+Keep the ideas of Fider and the issues of galette/galette in step.
 
-A card of the public "Galette Roadmap" project (github.com/orgs/galette/projects/5)
-is linked to a Fider post by its "Fider" text field: the post number, "#12",
-or the post URL. Only linked cards are read; nothing ever goes from Fider to
-the roadmap.
+Ideas are posted and voted on Fider (https://ideas.galette.eu), where no
+GitHub account is needed; they are managed as GitHub issues only. An issue is
+linked to a post by the post URL written in its body.
 
-    Roadmap status                Fider status
-    Idea, Planned, On hold        planned
-    In progress                   started
-    Done, Released                completed
+    1. A post that is still open and has no issue gets one, of type Feature.
+    2. The votes of the post are copied to the "Votes" field of the issue.
+    3. The state of the issue is pushed back to the post:
 
-Posts that were declined or marked as duplicate are never changed. When a
-card is Released, an "Available in Galette X" comment is posted once on the
-post, so that its subscribers are told the feature can be used.
+        Issue                                   Fider status
+        open, no milestone                      open
+        open, with a milestone                  planned
+        open, "In progress" on the roadmap      started
+        closed as completed                     completed
+        closed as not planned                   declined
+
+    4. When the milestone of a completed issue is released, an "Available in
+       Galette X" comment is posted once on the post, so that its subscribers
+       are told the feature can be used.
+
+Posts that were declined or marked as duplicate on Fider are never changed,
+and never get an issue. Closing an issue as duplicate leaves its post alone.
 
 Environment:
-    ROADMAP_TOKEN   fine-grained token owned by the galette organization,
-                    "Projects: read-only" organization permission
+    SYNC_TOKEN      fine-grained token owned by the galette organization:
+                    "Issues: read and write" on galette/galette, "Projects:
+                    read-only" organization permission. With --dry-run, any
+                    token able to read public data will do.
     FIDER_API_KEY   API key of a Fider administrator or collaborator
                     (not needed with --dry-run)
     FIDER_URL       Fider instance, defaults to https://ideas.galette.eu
+    VOTES_FIELD_ID  numeric id of the "Votes" organization issue field;
+                    looked up by name when empty
 
-Exits with an error when a token or key is refused, or when a post could
-not be updated, so that the workflow run fails visibly.
+Exits with an error when a token or key is refused, or when a post or an
+issue could not be updated, so that the workflow run fails visibly.
 """
 
 import argparse
@@ -48,23 +60,21 @@ import os
 import re
 import sys
 import urllib.error
+import urllib.parse
 import urllib.request
 
 ORG = "galette"
 PROJECT = 5
-CORE_REPO = "galette/galette"
-ROADMAP_URL = "https://galette.eu/site/roadmap/"
-FIDER_FIELD = "Fider"
+REPO = "galette/galette"
+API = "https://api.github.com"
+API_VERSION = "2026-03-10"
+ISSUE_TYPE = "Feature"
+VOTES_FIELD = "Votes"
+IN_PROGRESS = "In progress"
 
-TARGET_STATUS = {
-    "Idea": "planned",
-    "Planned": "planned",
-    "On hold": "planned",
-    "In progress": "started",
-    "Done": "completed",
-    "Released": "completed",
-}
-# Moderation decisions taken on Fider: the roadmap does not override them
+# Posts that are still worth an issue
+LIVE_STATUSES = {"open", "planned", "started"}
+# Moderation decisions taken on Fider: issues do not override them
 FROZEN_STATUSES = {"declined", "duplicate"}
 
 QUERY = """
@@ -76,15 +86,10 @@ query($org: String!, $number: Int!, $after: String) {
         nodes {
           isArchived
           content {
-            ... on DraftIssue { title }
-            ... on Issue { title }
-            ... on PullRequest { title }
+            ... on Issue { number repository { nameWithOwner } }
           }
-          fieldValues(first: 20) {
-            nodes {
-              ... on ProjectV2ItemFieldSingleSelectValue { name field { ... on ProjectV2FieldCommon { name } } }
-              ... on ProjectV2ItemFieldTextValue { text field { ... on ProjectV2FieldCommon { name } } }
-            }
+          fieldValueByName(name: "Status") {
+            ... on ProjectV2ItemFieldSingleSelectValue { name }
           }
         }
       }
@@ -98,6 +103,14 @@ class AuthError(Exception):
     """A token or an API key was refused"""
 
 
+class HttpError(RuntimeError):
+    """An API answered with an error"""
+
+    def __init__(self, message, code):
+        super().__init__(message)
+        self.code = code
+
+
 def error(message):
     """Report a problem as a GitHub Actions error, or on stderr"""
     print(f"::error title=Fider sync::{message}", file=sys.stderr)
@@ -106,6 +119,8 @@ def error(message):
 def http(method, url, data=None, token=None):
     """Call a JSON API, return the decoded answer"""
     headers = {"User-Agent": "galette-fider-sync", "Accept": "application/json"}
+    if url.startswith(API):
+        headers["X-GitHub-Api-Version"] = API_VERSION
     if token:
         headers["Authorization"] = f"Bearer {token}"
     if data is not None:
@@ -120,17 +135,53 @@ def http(method, url, data=None, token=None):
         # Fider answers 400 "API Key is invalid" for an unknown key
         if e.code in (401, 403) or (e.code == 400 and "API Key" in detail):
             raise AuthError(f"{method} {url}: HTTP {e.code} {detail}") from e
-        raise RuntimeError(f"{method} {url}: HTTP {e.code} {detail}") from e
+        raise HttpError(f"{method} {url}: HTTP {e.code} {detail}", e.code) from e
     return json.loads(body) if body.strip() else None
 
 
-def fetch_cards(token):
-    """Roadmap cards that are linked to a Fider post"""
-    cards, after = [], None
+def fetch_posts(fider_url, api_key):
+    """Every Fider post, by number"""
+    limit = 1000
+    posts = http("GET", f"{fider_url}/api/v1/posts?view=all&limit={limit}", token=api_key) or []
+    if len(posts) >= limit:
+        raise RuntimeError(f"{limit} posts or more on Fider: the listing must be paginated")
+    return {post["number"]: post for post in posts}
+
+
+def fetch_issues(token, fider_url):
+    """Issues of the repository that are linked to a Fider post"""
+    issues, page = [], 1
+    while True:
+        batch = http("GET", f"{API}/repos/{REPO}/issues?state=all&per_page=100&page={page}", token=token) or []
+        for item in batch:
+            if "pull_request" in item:
+                continue
+            post = linked_post(item.get("body") or "", fider_url)
+            if post is None:
+                continue
+            values = {v["issue_field_name"]: v.get("value") for v in item.get("issue_field_values") or []}
+            issues.append({
+                "number": item["number"],
+                "title": item["title"],
+                "url": item["html_url"],
+                "state": item["state"],
+                "reason": item.get("state_reason"),
+                "version": (item.get("milestone") or {}).get("title"),
+                "votes": values.get(VOTES_FIELD),
+                "post": post,
+            })
+        if len(batch) < 100:
+            return issues
+        page += 1
+
+
+def fetch_in_progress(token):
+    """Numbers of the issues that are "In progress" on the roadmap"""
+    numbers, after = set(), None
     while True:
         answer = http(
             "POST",
-            "https://api.github.com/graphql",
+            f"{API}/graphql",
             {"query": QUERY, "variables": {"org": ORG, "number": PROJECT, "after": after}},
             token,
         ) or {}
@@ -141,30 +192,36 @@ def fetch_cards(token):
         if project is None:
             raise AuthError("the roadmap project is not visible with this token")
         for node in project["items"]["nodes"]:
-            if node["isArchived"] or not node["content"]:
+            content, status = node["content"], node["fieldValueByName"]
+            if node["isArchived"] or not content or not status:
                 continue
-            fields = {}
-            for value in node["fieldValues"]["nodes"]:
-                if value and value.get("field"):
-                    fields[value["field"]["name"]] = value.get("name", value.get("text"))
-            link = (fields.get(FIDER_FIELD) or "").strip()
-            if not link:
-                continue
-            cards.append({
-                "title": node["content"]["title"],
-                "status": fields.get("Status"),
-                "version": fields.get("Version"),
-                "area": fields.get("Area"),
-                "link": link,
-                "post": post_number(link),
-            })
+            if content["repository"]["nameWithOwner"] == REPO and status["name"] == IN_PROGRESS:
+                numbers.add(content["number"])
         if not project["items"]["pageInfo"]["hasNextPage"]:
-            return cards
+            return numbers
         after = project["items"]["pageInfo"]["endCursor"]
 
 
+def votes_field_id(token):
+    """Id of the "Votes" issue field, None when the organization has none"""
+    configured = os.environ.get("VOTES_FIELD_ID")
+    if configured:
+        return int(configured)
+    for field in http("GET", f"{API}/orgs/{ORG}/issue-fields", token=token) or []:
+        if field["name"] == VOTES_FIELD:
+            return field["id"]
+    return None
+
+
+def linked_post(body, fider_url):
+    """Number of the first post of that Fider instance linked in an issue body"""
+    host = urllib.parse.urlsplit(fider_url).netloc
+    match = re.search(re.escape(host) + r"/posts/\d+", body)
+    return post_number(match.group(0)) if match else None
+
+
 def post_number(link):
-    """Post number from "12", "#12" or a post URL, None if unreadable"""
+    """Post number from "12", "#12" or a text holding a post URL, None if unreadable"""
     match = re.search(r"/posts/(\d+)", link) or re.fullmatch(r"#?\s*(\d+)", link)
     return int(match.group(1)) if match else None
 
@@ -174,27 +231,49 @@ def is_release(version):
     return bool(version and re.fullmatch(r"\d+(\.\d+)+", version))
 
 
-def status_text(card):
+def is_released(version, token, cache):
+    """Whether that version has a published GitHub release"""
+    if version not in cache:
+        try:
+            release = http("GET", f"{API}/repos/{REPO}/releases/tags/{urllib.parse.quote(version)}", token=token) or {}
+            cache[version] = not release.get("draft") and not release.get("prerelease")
+        except HttpError as e:
+            if e.code != 404:
+                raise
+            cache[version] = False
+    return cache[version]
+
+
+def target_status(issue, in_progress):
+    """Fider status an issue stands for, None when the post is left alone"""
+    if issue["state"] == "open":
+        if issue["number"] in in_progress:
+            return "started"
+        return "planned" if issue["version"] else "open"
+    return {"completed": "completed", "not_planned": "declined"}.get(issue["reason"])
+
+
+def status_text(issue, target, released):
     """Response shown on the post with its new status"""
-    version = card["version"] if is_release(card["version"]) else None
-    status = card["status"]
-    if status == "Released" and version:
-        return f"Available in Galette {version}."
-    if status in ("Done", "Released"):
+    version = issue["version"] if is_release(issue["version"]) else None
+    if target == "completed":
+        if version and released:
+            return f"Available in Galette {version}."
         return f"Done, will be available in Galette {version}." if version else "Done, will be available in the next release."
-    if status == "In progress":
+    if target == "declined":
+        return f"Not planned, see {issue['url']}"
+    if target == "started":
         text = f"Work in progress for Galette {version}." if version else "Work in progress."
+    elif target == "planned":
+        text = f"Planned for Galette {version}." if version else "Planned."
     else:
-        text = f"Planned for Galette {version}." if version and status == "Planned" else "On the Galette roadmap."
-    return f"{text} Follow it on {ROADMAP_URL}"
+        text = "Not scheduled yet."
+    return f"{text} Follow it on {issue['url']}"
 
 
-def release_comment(card):
-    """Availability comment posted once when a card is Released"""
-    text = release_marker(card["version"])
-    if card["area"] == "Core":
-        text += f": https://github.com/{CORE_REPO}/releases/tag/{card['version']}"
-    return text
+def release_comment(issue):
+    """Availability comment posted once when the milestone of an issue is released"""
+    return f"{release_marker(issue['version'])}: https://github.com/{REPO}/releases/tag/{issue['version']}"
 
 
 def release_marker(version):
@@ -202,75 +281,150 @@ def release_marker(version):
     return f"Available in Galette {version}"
 
 
-def sync(cards, fider_url, api_key, dry_run):
-    """Apply (or show) the changes, return the number of failures"""
+def issue_body(post, fider_url):
+    """Body of the issue created for a post"""
+    # A post is written by anyone: its mentions must not notify GitHub accounts
+    description = re.sub(r"@(?=\w)", "@\u200b", (post.get("description") or "").strip())
+    quoted = "\n".join(f"> {line}".rstrip() for line in description.splitlines())
+    link = f"{fider_url}/posts/{post['number']}/{post['slug']}"
+    parts = [f"Idea: {link}", f"Suggested by {post['user']['name']}. Votes and discussion with users take place on the idea itself."]
+    if quoted:
+        parts.append(quoted)
+    return "\n\n".join(parts)
+
+
+def create_issues(posts, issues, fider_url, token, dry_run):
+    """Create (or show) an issue for each live post without one, return the number of failures"""
     failures = 0
     prefix = "[dry-run] " if dry_run else ""
-    for card in cards:
-        name = f"\"{card['title']}\" (Fider {card['link']})"
-        if card["post"] is None:
-            error(f"{name}: the Fider field is neither a post number nor a post URL")
+    linked = {issue["post"] for issue in issues}
+    for number in sorted(posts):
+        post = posts[number]
+        if number in linked or post["status"] not in LIVE_STATUSES or post.get("isApproved") is False:
+            continue
+        print(f"{prefix}post {number} \"{post['title']}\": issue to create ({post['votesCount']} vote(s))")
+        if dry_run:
+            continue
+        try:
+            created = http(
+                "POST",
+                f"{API}/repos/{REPO}/issues",
+                {"title": post["title"], "body": issue_body(post, fider_url), "type": ISSUE_TYPE},
+                token,
+            )
+            print(f"post {number}: created {created['html_url']}")
+            issues.append({
+                "number": created["number"],
+                "title": created["title"],
+                "url": created["html_url"],
+                "state": "open",
+                "reason": None,
+                "version": None,
+                "votes": None,
+                "post": number,
+            })
+        except AuthError:
+            raise
+        except Exception as e:  # one broken post must not stop the others
+            error(f"post {number}: {e}")
+            failures += 1
+    return failures
+
+
+def sync(posts, issues, in_progress, field_id, fider_url, token, api_key, dry_run):
+    """Apply (or show) votes, statuses and release comments, return the number of failures"""
+    failures = 0
+    prefix = "[dry-run] " if dry_run else ""
+    releases = {}
+    seen = {}
+    for issue in sorted(issues, key=lambda i: i["number"]):
+        name = f"#{issue['number']} \"{issue['title']}\" (post {issue['post']})"
+        post = posts.get(issue["post"])
+        if post is None:
+            error(f"{name}: no such post on Fider")
             failures += 1
             continue
-        target = TARGET_STATUS.get(card["status"])
-        if target is None:
-            print(f"{name}: no status on the roadmap, skipped")
+        if issue["post"] in seen:
+            error(f"{name}: post already linked to #{seen[issue['post']]}, ignored")
+            failures += 1
             continue
-        base = f"{fider_url}/api/v1/posts/{card['post']}"
+        seen[issue["post"]] = issue["number"]
+        base = f"{fider_url}/api/v1/posts/{issue['post']}"
         try:
-            post = http("GET", base, token=api_key) or {}
-            current = post.get("status")
+            votes = post["votesCount"]
+            if field_id is not None and issue["votes"] != votes:
+                print(f"{prefix}{name}: votes {issue['votes']} -> {votes}")
+                if not dry_run:
+                    http(
+                        "POST",
+                        f"{API}/repos/{REPO}/issues/{issue['number']}/issue-field-values",
+                        {"issue_field_values": [{"field_id": field_id, "value": votes}]},
+                        token,
+                    )
+
+            current = post["status"]
             if current in FROZEN_STATUSES:
                 print(f"{name}: post is {current} on Fider, left as is")
                 continue
+            target = target_status(issue, in_progress)
+            if target is None:
+                print(f"{name}: closed as {issue['reason']}, post left as is")
+                continue
+            released = (
+                target == "completed"
+                and is_release(issue["version"])
+                and is_released(issue["version"], token, releases)
+            )
             if current != target:
-                text = status_text(card)
+                text = status_text(issue, target, released)
                 print(f"{prefix}{name}: {current} -> {target} ({text})")
                 if not dry_run:
                     http("PUT", f"{base}/status", {"status": target, "text": text}, api_key)
-            if card["status"] == "Released":
-                if not is_release(card["version"]):
-                    error(f"{name}: Released without a release version, no availability comment")
-                    failures += 1
-                    continue
-                marker = release_marker(card["version"])
+            if released:
+                marker = release_marker(issue["version"])
                 comments = http("GET", f"{base}/comments", token=api_key) or []
                 if any(marker in (c.get("content") or "") for c in comments):
                     continue
-                comment = release_comment(card)
+                comment = release_comment(issue)
                 print(f"{prefix}{name}: comment \"{comment}\"")
                 if not dry_run:
                     http("POST", f"{base}/comments", {"content": comment}, api_key)
         except AuthError:
             raise
-        except Exception as e:  # one broken post must not stop the others
+        except Exception as e:  # one broken issue must not stop the others
             error(f"{name}: {e}")
             failures += 1
     return failures
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Push roadmap statuses to the linked Fider posts")
+    parser = argparse.ArgumentParser(description="Keep Fider posts and GitHub issues in step")
     parser.add_argument("--dry-run", action="store_true", help="show the changes without applying them")
     args = parser.parse_args()
 
-    token = os.environ.get("ROADMAP_TOKEN")
+    token = os.environ.get("SYNC_TOKEN")
     api_key = os.environ.get("FIDER_API_KEY")
     fider_url = (os.environ.get("FIDER_URL") or "https://ideas.galette.eu").rstrip("/")
-    missing = [n for n, v in (("ROADMAP_TOKEN", token), ("FIDER_API_KEY", api_key)) if not v and not (args.dry_run and n == "FIDER_API_KEY")]
+    missing = [n for n, v in (("SYNC_TOKEN", token), ("FIDER_API_KEY", api_key)) if not v and not (args.dry_run and n == "FIDER_API_KEY")]
     if missing:
         error(f"missing {', '.join(missing)}")
         return 1
 
     try:
-        cards = fetch_cards(token)
-        print(f"{len(cards)} roadmap card(s) linked to Fider")
-        failures = sync(cards, fider_url, api_key, args.dry_run)
+        posts = fetch_posts(fider_url, api_key)
+        issues = fetch_issues(token, fider_url)
+        in_progress = fetch_in_progress(token)
+        field_id = votes_field_id(token)
+        print(f"{len(posts)} post(s) on Fider, {len(issues)} issue(s) linked to one")
+        if field_id is None:
+            print(f"no \"{VOTES_FIELD}\" issue field in the organization, votes are not copied")
+        failures = create_issues(posts, issues, fider_url, token, args.dry_run)
+        failures += sync(posts, issues, in_progress, field_id, fider_url, token, api_key, args.dry_run)
     except AuthError as e:
         error(f"credentials refused, renew the token or the API key: {e}")
         return 1
     if failures:
-        error(f"{failures} card(s) could not be synchronized")
+        error(f"{failures} change(s) could not be applied")
         return 1
     return 0
 
