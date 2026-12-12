@@ -4,8 +4,9 @@ name: Sync Fider and issues
 # an issue for each new idea, votes copied to the issue, issue state pushed
 # back to the idea, releases announced on it. See bin/sync_fider.py.
 #
-# Secrets: SYNC_TOKEN (fine-grained: "Issues: read and write" on
-# galette/galette, organization "Projects: read-only") and FIDER_API_KEY
+# Writes as the "Galette Bot" GitHub App ("Issues: read and write" on
+# galette/galette, organization "Projects: read-only"): variable
+# GALETTE_BOT_CLIENT_ID, secret GALETTE_BOT_PRIVATE_KEY. Secret FIDER_API_KEY
 # (Fider administrator). Variables: FIDER_URL, VOTES_FIELD_ID (optional).
 
 on:
@@ -32,9 +33,18 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Get a token of Galette Bot
+        id: app-token
+        uses: actions/create-github-app-token@v3
+        with:
+          client-id: ${{ vars.GALETTE_BOT_CLIENT_ID }}
+          private-key: ${{ secrets.GALETTE_BOT_PRIVATE_KEY }}
+          owner: galette
+          repositories: galette
+
       - name: Sync
         env:
-          SYNC_TOKEN: ${{ secrets.SYNC_TOKEN }}
+          SYNC_TOKEN: ${{ steps.app-token.outputs.token }}
           FIDER_API_KEY: ${{ secrets.FIDER_API_KEY }}
           FIDER_URL: ${{ vars.FIDER_URL }}
           VOTES_FIELD_ID: ${{ vars.VOTES_FIELD_ID }}
