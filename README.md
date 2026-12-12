@@ -48,23 +48,29 @@ What the plugin provides:
 
 ## Scheduled workflows
 
-### Roadmap to Fider
+### Fider and issues
 
 [`.github/workflows/sync-fider.yml`](.github/workflows/sync-fider.yml) runs
-[`bin/sync_fider.py`](bin/sync_fider.py) every day. A card of the
-[roadmap](https://github.com/orgs/galette/projects/5) is linked to a post of
-[Fider](https://ideas.galette.eu/) by its `Fider` field (post number or URL), filled in by
-hand. The post status then follows the card, so that its voters are notified:
+[`bin/sync_fider.py`](bin/sync_fider.py) every day. Ideas are posted and voted on
+[Fider](https://ideas.galette.eu/), and managed as issues of galette/galette only:
 
-| Roadmap | Fider |
-|---------|-------|
-| Idea, Planned, On hold | `planned` |
-| In progress | `started` |
-| Done, Released | `completed` |
+- a post that is still open and has no issue gets one, of type Feature, whose body holds
+  the post URL: that URL is the link between both;
+- the votes of the post are copied to the `Votes` issue field;
+- the post status follows the issue, so that its voters are notified:
 
-Declined and duplicate posts are left alone. When a card is Released, an
-"Available in Galette X" comment is posted once. Nothing goes from Fider to the roadmap.
+| Issue | Fider |
+|-------|-------|
+| open, no milestone | `open` |
+| open, with a milestone | `planned` |
+| open, In progress on the [roadmap](https://github.com/orgs/galette/projects/5) | `started` |
+| closed as completed | `completed` |
+| closed as not planned | `declined` |
 
-It needs the `ROADMAP_TOKEN` secret (fine-grained, organization "Projects: read-only"),
-the `FIDER_API_KEY` secret (Fider administrator) and the `FIDER_URL` variable. Run it by
+Declined and duplicate posts are left alone. When the milestone of a completed issue is
+released, an "Available in Galette X" comment is posted once.
+
+It needs the `SYNC_TOKEN` secret (fine-grained: "Issues: read and write" on
+galette/galette, organization "Projects: read-only"), the `FIDER_API_KEY` secret (Fider
+administrator), the `FIDER_URL` variable and, optionally, `VOTES_FIELD_ID`. Run it by
 hand with the `dry-run` input to see what would change.
