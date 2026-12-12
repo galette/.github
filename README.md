@@ -70,7 +70,8 @@ What the plugin provides:
 Declined and duplicate posts are left alone. When the milestone of a completed issue is
 released, an "Available in Galette X" comment is posted once.
 
-It needs the `SYNC_TOKEN` secret (fine-grained: "Issues: read and write" on
-galette/galette, organization "Projects: read-only"), the `FIDER_API_KEY` secret (Fider
+It writes as the "Galette Bot" GitHub App ("Issues: read and write" on galette/galette,
+organization "Projects: read-only"), from the `GALETTE_BOT_CLIENT_ID` variable and the
+`GALETTE_BOT_PRIVATE_KEY` secret. It also needs the `FIDER_API_KEY` secret (Fider
 administrator), the `FIDER_URL` variable and, optionally, `VOTES_FIELD_ID`. Run it by
 hand with the `dry-run` input to see what would change.
