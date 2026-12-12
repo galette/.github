@@ -53,7 +53,7 @@ What the plugin provides:
 [`.github/workflows/sync-fider.yml`](.github/workflows/sync-fider.yml) runs
 [`bin/sync_fider.py`](bin/sync_fider.py) every day. A card of the
 [roadmap](https://github.com/orgs/galette/projects/5) is linked to a post of
-[Fider](https://vote.galette.eu/) by its `Fider` field (post number or URL), filled in by
+[Fider](https://ideas.galette.eu/) by its `Fider` field (post number or URL), filled in by
 hand. The post status then follows the card, so that its voters are notified:
 
 | Roadmap | Fider |

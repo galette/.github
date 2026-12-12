@@ -36,7 +36,7 @@ Environment:
                     "Projects: read-only" organization permission
     FIDER_API_KEY   API key of a Fider administrator or collaborator
                     (not needed with --dry-run)
-    FIDER_URL       Fider instance, defaults to https://vote.galette.eu
+    FIDER_URL       Fider instance, defaults to https://ideas.galette.eu
 
 Exits with an error when a token or key is refused, or when a post could
 not be updated, so that the workflow run fails visibly.
@@ -256,7 +256,7 @@ def main():
 
     token = os.environ.get("ROADMAP_TOKEN")
     api_key = os.environ.get("FIDER_API_KEY")
-    fider_url = (os.environ.get("FIDER_URL") or "https://vote.galette.eu").rstrip("/")
+    fider_url = (os.environ.get("FIDER_URL") or "https://ideas.galette.eu").rstrip("/")
     missing = [n for n, v in (("ROADMAP_TOKEN", token), ("FIDER_API_KEY", api_key)) if not v and not (args.dry_run and n == "FIDER_API_KEY")]
     if missing:
         error(f"missing {', '.join(missing)}")
