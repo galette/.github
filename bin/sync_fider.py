@@ -49,6 +49,7 @@ Environment:
     FIDER_URL       Fider instance, defaults to https://ideas.galette.eu
     VOTES_FIELD_ID  numeric id of the "Votes" organization issue field;
                     looked up by name when empty
+    SYNC_REPO       repository of the issues, defaults to galette/galette
 
 Exits with an error when a token or key is refused, or when a post or an
 issue could not be updated, so that the workflow run fails visibly.
@@ -65,7 +66,7 @@ import urllib.request
 
 ORG = "galette"
 PROJECT = 5
-REPO = "galette/galette"
+REPO = os.environ.get("SYNC_REPO") or "galette/galette"
 API = "https://api.github.com"
 API_VERSION = "2026-03-10"
 ISSUE_TYPE = "Feature"
