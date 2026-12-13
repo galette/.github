@@ -67,7 +67,10 @@ What the plugin provides:
 | closed as completed | `completed` |
 | closed as not planned | `declined` |
 
-Declined and duplicate posts are left alone. When the milestone of a completed issue is
+An idea nobody supported is closed: when its post is still `open`, more than a year
+old with no vote but its author's, and its issue has no milestone and is not In
+progress, the issue is closed as not planned and the post declined with a note saying
+why. Declined and duplicate posts are left alone. When the milestone of a completed issue is
 released, an "Available in Galette X" comment is posted once.
 
 It writes as the "Galette Bot" GitHub App ("Issues: read and write" on galette/galette,

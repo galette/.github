@@ -32,7 +32,11 @@ linked to a post by the post URL written in its body.
         closed as completed                     completed
         closed as not planned                   declined
 
-    4. When the milestone of a completed issue is released, an "Available in
+    4. An idea nobody supported is closed: when its post is still open, more
+       than STALE_DAYS old with at most STALE_VOTES votes (its author votes
+       for it), and its issue is open with no milestone and not in progress,
+       the issue is closed as not planned, which declines the post.
+    5. When the milestone of a completed issue is released, an "Available in
        Galette X" comment is posted once on the post, so that its subscribers
        are told the feature can be used.
 
@@ -56,6 +60,7 @@ issue could not be updated, so that the workflow run fails visibly.
 """
 
 import argparse
+import datetime
 import json
 import os
 import re
@@ -72,6 +77,10 @@ API_VERSION = "2026-03-10"
 ISSUE_TYPE = "Feature"
 VOTES_FIELD = "Votes"
 IN_PROGRESS = "In progress"
+
+# Ideas without support: older than STALE_DAYS, at most STALE_VOTES votes
+STALE_DAYS = 365
+STALE_VOTES = 1
 
 # Posts that are still worth an issue
 LIVE_STATUSES = {"open", "planned", "started"}
@@ -262,6 +271,11 @@ def status_text(issue, target, released):
             return f"Available in Galette {version}."
         return f"Done, will be available in Galette {version}." if version else "Done, will be available in the next release."
     if target == "declined":
+        if issue.get("stale"):
+            return (
+                f"No one supported this idea in more than a year, it is closed. "
+                f"Feel free to suggest it again if you still need it. See {issue['url']}"
+            )
         return f"Not planned, see {issue['url']}"
     if target == "started":
         text = f"Work in progress for Galette {version}." if version else "Work in progress."
@@ -328,6 +342,52 @@ def create_issues(posts, issues, fider_url, token, dry_run):
             raise
         except Exception as e:  # one broken post must not stop the others
             error(f"post {number}: {e}")
+            failures += 1
+    return failures
+
+
+def is_stale(issue, post, in_progress, now):
+    """Whether an idea had no support for long and was not taken up"""
+    if issue["state"] != "open" or issue["version"] or issue["number"] in in_progress:
+        return False
+    if post["status"] != "open" or post["votesCount"] > STALE_VOTES:
+        return False
+    created = datetime.datetime.fromisoformat(post["createdAt"].replace("Z", "+00:00"))
+    return now - created > datetime.timedelta(days=STALE_DAYS)
+
+
+def close_stale(posts, issues, in_progress, token, dry_run, now=None):
+    """Close (or show) the issues of ideas nobody supported, return the number of failures"""
+    failures = 0
+    prefix = "[dry-run] " if dry_run else ""
+    now = now or datetime.datetime.now(datetime.timezone.utc)
+    for issue in sorted(issues, key=lambda i: i["number"]):
+        post = posts.get(issue["post"])
+        if post is None or not is_stale(issue, post, in_progress, now):
+            continue
+        print(
+            f"{prefix}#{issue['number']} \"{issue['title']}\" (post {issue['post']}): "
+            f"{post['votesCount']} vote(s) since {post['createdAt'][:10]}, closed as not planned"
+        )
+        issue.update(state="closed", reason="not_planned", stale=True)
+        if dry_run:
+            continue
+        try:
+            http(
+                "POST",
+                f"{API}/repos/{REPO}/issues/{issue['number']}/comments",
+                {"body": (
+                    f"No one supported this idea in more than {STALE_DAYS} days "
+                    f"({post['votesCount']} vote(s), its author's included), closing it."
+                )},
+                token,
+            )
+            http("PATCH", f"{API}/repos/{REPO}/issues/{issue['number']}", {"state": "closed", "state_reason": "not_planned"}, token)
+        except AuthError:
+            raise
+        except Exception as e:  # one broken issue must not stop the others
+            error(f"#{issue['number']}: {e}")
+            issue.update(state="open", reason=None, stale=False)
             failures += 1
     return failures
 
@@ -420,6 +480,7 @@ def main():
         if field_id is None:
             print(f"no \"{VOTES_FIELD}\" issue field in the organization, votes are not copied")
         failures = create_issues(posts, issues, fider_url, token, args.dry_run)
+        failures += close_stale(posts, issues, in_progress, token, args.dry_run)
         failures += sync(posts, issues, in_progress, field_id, fider_url, token, api_key, args.dry_run)
     except AuthError as e:
         error(f"credentials refused, renew the token or the API key: {e}")
