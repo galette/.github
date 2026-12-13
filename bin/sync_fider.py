@@ -34,8 +34,9 @@ linked to a post by the post URL written in its body.
 
     4. An idea nobody supported is closed: when its post is still open, more
        than STALE_DAYS old with at most STALE_VOTES votes (its author votes
-       for it), and its issue is open with no milestone and not in progress,
-       the issue is closed as not planned, which declines the post.
+       for it), and its issue is open with no milestone, not in progress and
+       more than ISSUE_GRACE_DAYS old (an issue created late for an old post,
+       e.g. a reopened one, is not closed at once), the issue is closed as not planned, which declines the post.
     5. When the milestone of a completed issue is released, an "Available in
        Galette X" comment is posted once on the post, so that its subscribers
        are told the feature can be used.
@@ -81,6 +82,7 @@ IN_PROGRESS = "In progress"
 # Ideas without support: older than STALE_DAYS, at most STALE_VOTES votes
 STALE_DAYS = 365
 STALE_VOTES = 1
+ISSUE_GRACE_DAYS = 30
 
 # Posts that are still worth an issue
 LIVE_STATUSES = {"open", "planned", "started"}
@@ -176,6 +178,7 @@ def fetch_issues(token, fider_url):
                 "url": item["html_url"],
                 "state": item["state"],
                 "reason": item.get("state_reason"),
+                "created": item["created_at"],
                 "version": (item.get("milestone") or {}).get("title"),
                 "votes": values.get(VOTES_FIELD),
                 "post": post,
@@ -334,6 +337,7 @@ def create_issues(posts, issues, fider_url, token, dry_run):
                 "url": created["html_url"],
                 "state": "open",
                 "reason": None,
+                "created": created["created_at"],
                 "version": None,
                 "votes": None,
                 "post": number,
@@ -352,8 +356,14 @@ def is_stale(issue, post, in_progress, now):
         return False
     if post["status"] != "open" or post["votesCount"] > STALE_VOTES:
         return False
-    created = datetime.datetime.fromisoformat(post["createdAt"].replace("Z", "+00:00"))
-    return now - created > datetime.timedelta(days=STALE_DAYS)
+    if now - parse_date(issue["created"]) <= datetime.timedelta(days=ISSUE_GRACE_DAYS):
+        return False
+    return now - parse_date(post["createdAt"]) > datetime.timedelta(days=STALE_DAYS)
+
+
+def parse_date(text):
+    """Aware datetime from an ISO 8601 date of GitHub or Fider"""
+    return datetime.datetime.fromisoformat(text.replace("Z", "+00:00"))
 
 
 def close_stale(posts, issues, in_progress, token, dry_run, now=None):
