@@ -1,0 +1,232 @@
+name: 'Build a Galette release'
+description: 'Build the Galette core archive with bin/release, check it and attest it: a tag, or a nightly of develop. Publishes nothing.'
+author: 'Galette Team'
+
+# The checkout is the caller's, at the workspace root:
+# - a tag: any ref, as long as the annotated tag can be fetched from origin;
+# - a nightly: develop, since bin/release -n resolves the local develop branch.
+
+inputs:
+  version:
+    description: 'Tag to build. Empty builds a nightly of develop.'
+    required: false
+    default: ''
+  php-version:
+    description: 'PHP version used to install the Composer dependencies'
+    required: false
+    default: '8.3'
+  attest:
+    description: 'Attach a signed build provenance attestation to the archive'
+    required: false
+    default: 'true'
+
+outputs:
+  archive:
+    description: 'Absolute path to the built archive'
+    value: ${{ steps.build.outputs.archive }}
+  archive-name:
+    description: 'File name of the built archive'
+    value: ${{ steps.build.outputs.archive-name }}
+  version:
+    description: 'Version that was built, dev for a nightly'
+    value: ${{ steps.mode.outputs.version }}
+
+runs:
+  using: "composite"
+  steps:
+    - name: Set mode
+      id: mode
+      shell: bash
+      env:
+        VERSION: ${{ inputs.version }}
+      run: |
+        if [ -z "$VERSION" ]; then
+          echo "mode=nightly" >> "$GITHUB_OUTPUT"
+          echo "version=dev" >> "$GITHUB_OUTPUT"
+        elif [[ "$VERSION" =~ ^[0-9]+(\.[0-9]+){2,3}$ ]]; then
+          echo "mode=tag" >> "$GITHUB_OUTPUT"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+        else
+          echo "::error::'${VERSION}' does not look like a Galette version"
+          exit 1
+        fi
+
+    # bin/release reads the tag through GitPython, which needs the tag object
+    # itself: actions/checkout may leave a lightweight copy of it, or none.
+    # Then the tagged versions.inc.php must declare the version, or the archive
+    # would announce itself as something else.
+    - name: Check the tag
+      if: steps.mode.outputs.mode == 'tag'
+      shell: bash
+      env:
+        TAG: ${{ inputs.version }}
+      run: |
+        set -euo pipefail
+        git fetch --quiet --no-tags --force origin "+refs/tags/${TAG}:refs/tags/${TAG}"
+        type=$(git cat-file -t "refs/tags/${TAG}" 2>/dev/null || echo missing)
+        if [ "$type" != "tag" ]; then
+          echo "::error::${TAG} is not an annotated tag (got '${type}')"
+          exit 1
+        fi
+        declared=$(git show "${TAG}:galette/includes/sys_config/versions.inc.php" \
+          | sed -n "s/^define('GALETTE_VERSION', 'v\([^']*\)');.*/\1/p")
+        if [ "$declared" != "$TAG" ]; then
+          echo "::error::trying to build ${TAG}, but the tagged versions.inc.php declares '${declared}'"
+          exit 1
+        fi
+        echo "versions.inc.php declares ${declared}, as expected."
+
+    - name: PHP
+      uses: shivammathur/setup-php@v2
+      with:
+        php-version: ${{ inputs.php-version }}
+        tools: composer:v2
+        coverage: none
+
+    - name: Show versions
+      shell: bash
+      run: |
+        php --version
+        composer --version
+        echo "node $(node --version)"
+        echo "npm $(npm --version)"
+
+    - name: Get Composer cache directory
+      id: composer-cache
+      shell: bash
+      run: echo "dir=$(composer config cache-files-dir)" >> "$GITHUB_OUTPUT"
+
+    # bin/release runs composer inside dist/src, but the cache directory is
+    # global, so this is still the right thing to warm.
+    - name: Cache Composer dependencies
+      uses: actions/cache@v6
+      with:
+        path: ${{ steps.composer-cache.outputs.dir }}
+        key: "${{ runner.os }}-composer-release-${{ hashFiles('composer.lock') }}"
+        restore-keys: |
+          ${{ runner.os }}-composer-release-
+          ${{ runner.os }}-composer-
+
+    - name: Cache npm dependencies
+      uses: actions/cache@v6
+      with:
+        path: ~/.npm
+        key: "${{ runner.os }}-npm-${{ hashFiles('package-lock.json') }}"
+        restore-keys: |
+          ${{ runner.os }}-npm-
+
+    # Deliberately not actions/setup-python: it puts another interpreter first
+    # on PATH, and bin/release would then run without these two modules.
+    #
+    # Pinned because the archive is published and attested: npm and composer
+    # are held by their lockfiles, and these two were the only inputs of the
+    # build left floating. Bump them by hand.
+    - name: Python dependencies for bin/release
+      shell: bash
+      run: python3 -m pip install --user --quiet --disable-pip-version-check 'GitPython==3.1.61' 'termcolor==3.3.0'
+
+    # MO files are not versioned: bin/release compiles them with msgfmt.
+    - name: Gettext tools
+      shell: bash
+      run: |
+        if ! command -v msgfmt >/dev/null; then
+          sudo apt-get update
+          sudo apt-get install -y gettext
+        fi
+
+    # -l -d <dir> is what keeps the build off ssh.galette.eu: in local mode the
+    # "does this release already exist?" check reads that directory and the
+    # upload becomes a copy into it. -Y answers the upload question, --no-sign
+    # leaves GPG out: the attestation below replaces the signature. Nightly mode
+    # forces all of this itself.
+    - name: Build the archive
+      id: build
+      shell: bash
+      env:
+        MODE: ${{ steps.mode.outputs.mode }}
+        TAG: ${{ inputs.version }}
+        OUTDIR: ${{ runner.temp }}/galette-release
+      run: |
+        set -euo pipefail
+        rm -rf "$OUTDIR"
+        mkdir -p "$OUTDIR"
+        if [ "$MODE" = "nightly" ]; then
+          python3 bin/release -V -n -l -d "$OUTDIR"
+        else
+          python3 bin/release -V -Y --no-sign -v "$TAG" -l -d "$OUTDIR"
+        fi
+
+        # bin/release ignores the exit code of some subprocesses, so a failed
+        # composer install may yield an archive without vendor/ and a happy exit
+        # status. The archive is the only thing worth believing.
+        mapfile -t archives < <(find "$OUTDIR" -maxdepth 1 -type f -name '*.tar.bz2')
+        if [ "${#archives[@]}" -ne 1 ]; then
+          echo "::error::expected exactly one archive in ${OUTDIR}, found ${#archives[@]}"
+          exit 1
+        fi
+        archive="${archives[0]}"
+        name=$(basename "$archive")
+        prefix="${name%.tar.bz2}"
+        if [ "$MODE" = "tag" ] && [ "$name" != "galette-${TAG}.tar.bz2" ]; then
+          echo "::error::expected galette-${TAG}.tar.bz2, got ${name}"
+          exit 1
+        fi
+        entries=$(tar -tjf "$archive")
+
+        # galette/vendor, not vendor: composer.json sets vendor-dir to
+        # galette/vendor/, where the plugins keep theirs at the root.
+        if ! grep -qx "${prefix}/galette/vendor/autoload.php" <<< "$entries"; then
+          echo "::error::composer install failed: no ${prefix}/galette/vendor/autoload.php in ${name}"
+          exit 1
+        fi
+        # Fomantic and gulp produce this one, and bin/release keeps it where it
+        # deletes the unminified siblings. Without it the archive would ship a
+        # Galette with no interface.
+        if ! grep -qx "${prefix}/galette/webroot/themes/default/ui/semantic.min.css" <<< "$entries"; then
+          echo "::error::the assets were not built: no semantic.min.css in ${name}"
+          exit 1
+        fi
+        # MO files are not versioned, bin/release builds them. Without them
+        # the archive would ship a Galette in English only.
+        if ! grep -qx "${prefix}/galette/lang/fr_FR.utf8/LC_MESSAGES/galette.mo" <<< "$entries"; then
+          echo "::error::translations were not compiled: no fr_FR.utf8 galette.mo in ${name}"
+          exit 1
+        fi
+        # bin/release seds GALETTE_NIGHTLY to the commit and date of a nightly.
+        # A nightly still reading false would pass for a release, a release
+        # reading anything else would pass for a nightly.
+        #
+        # The file reads define('GALETTE_NIGHTLY', value: false): a pattern
+        # without the named argument would never match, and check nothing.
+        versions=$(tar -xjOf "$archive" "${prefix}/galette/includes/sys_config/versions.inc.php")
+        not_nightly="GALETTE_NIGHTLY', (value: )?false\)"
+        if [ "$MODE" = "nightly" ] && grep -Eq "$not_nightly" <<< "$versions"; then
+          echo "::error::${name} still declares GALETTE_NIGHTLY as false, it would pass for a release"
+          exit 1
+        fi
+        if [ "$MODE" = "tag" ]; then
+          if ! grep -Eq "$not_nightly" <<< "$versions"; then
+            echo "::error::${name} does not declare GALETTE_NIGHTLY as false, it would pass for a nightly"
+            exit 1
+          fi
+          if ! grep -qF "define('GALETTE_VERSION', 'v${TAG}')" <<< "$versions"; then
+            echo "::error::${name} does not declare GALETTE_VERSION v${TAG}"
+            exit 1
+          fi
+        fi
+
+        echo "archive=$archive" >> "$GITHUB_OUTPUT"
+        echo "archive-name=$name" >> "$GITHUB_OUTPUT"
+        ls -lh "$archive"
+        sha256sum "$archive"
+
+    # Replaces the detached GPG signature galette.eu used to serve: it ties the
+    # archive to the repository, the workflow and the commit that built it,
+    # without a private key living anywhere. Verify a download with
+    # `gh attestation verify <archive> --repo <owner>/<repo>`, the repository
+    # whose workflow called this action.
+    - name: Attest build provenance
+      if: inputs.attest == 'true'
+      uses: actions/attest@v4
+      with:
+        subject-path: ${{ steps.build.outputs.archive }}
