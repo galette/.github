@@ -5,6 +5,7 @@ Shared GitHub configuration of the Galette organization.
 ## Composite actions
 
 - [`actions/build-galette`](actions/build-galette/README.md): install Galette core with its dependencies and built assets
+- [`actions/build-release`](actions/build-release/README.md): build, check and attest a Galette core archive, for a tag or a nightly
 - [`actions/matrix-generator`](actions/matrix-generator/): PHP and database matrices of the CI jobs
 - [`actions/release-plugin`](actions/release-plugin/README.md): build and publish a plugin release
 - [`actions/toot`](actions/toot/README.md): announce on Mastodon
