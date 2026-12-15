@@ -4,17 +4,9 @@ author: 'Galette Team'
 
 inputs:
   version:
-    description: 'Tag to release. Leave empty to build a nightly instead.'
+    description: 'Tag to release. Leave empty to build a nightly instead, which only build-only or dry-run accept: nightlies are published by galette/nightly.'
     required: false
     default: ''
-  nightly-branch:
-    description: 'Branch a nightly is built from. bin/release -n reads the local develop branch, so a plugin living on another branch needs it aliased to develop after checkout.'
-    required: false
-    default: 'develop'
-  nightly-tag:
-    description: 'Tag carrying the rolling nightly release. Only worth changing when the default name cannot be used on a repository, for instance because a deleted immutable release burnt it.'
-    required: false
-    default: 'nightly'
   php-version:
     description: 'PHP version used to install the plugin Composer dependencies'
     required: false
@@ -68,11 +60,19 @@ runs:
       env:
         VERSION: ${{ inputs.version }}
         BUILD_ONLY: ${{ inputs.build-only }}
+        DRY_RUN: ${{ inputs.dry-run }}
       run: |
         # A tag release is published from the plugin's own repository, where its
         # page and its announcement live: only a nightly can be handed over.
         if [ "$BUILD_ONLY" = "true" ] && [ -n "$VERSION" ]; then
           echo "::error::build-only builds a nightly, it cannot be combined with version (${VERSION})"
+          exit 1
+        fi
+        # Nightlies are published by galette/nightly, in its own releases: a
+        # plugin repository keeps no rolling release, so its releases can be
+        # immutable.
+        if [ -z "$VERSION" ] && [ "$BUILD_ONLY" != "true" ] && [ "$DRY_RUN" != "true" ]; then
+          echo "::error::no version given: a nightly is only built with build-only or dry-run, galette/nightly publishes them"
           exit 1
         fi
         if [ -z "$VERSION" ]; then
@@ -490,76 +490,3 @@ runs:
         # Mastodon returns the status it already has rather than creating a
         # second one, so re-running a failed release does not announce twice.
         idempotency-key: ${{ github.repository }}-${{ inputs.version }}
-
-    # One rolling prerelease whose asset and notes are replaced every night, so
-    # watchers are notified once and never again. Being a prerelease, it is
-    # excluded from releases/latest, and the plugin page keeps showing the
-    # stable version.
-    - name: Publish the nightly
-      if: steps.mode.outputs.mode == 'nightly' && inputs.dry-run != 'true' && inputs.build-only != 'true'
-      shell: bash
-      env:
-        GH_TOKEN: ${{ inputs.token }}
-        REPO: ${{ github.repository }}
-        BRANCH: ${{ inputs.nightly-branch }}
-        TAG: ${{ inputs.nightly-tag }}
-        ARCHIVE: ${{ steps.build.outputs.archive }}
-        SHA: ${{ github.sha }}
-      run: |
-        set -euo pipefail
-        # The tag follows the built commit, so the release page's source links and
-        # the compare link GitHub puts at the end of generated notes both point at
-        # what was actually built. Pushed with GITHUB_TOKEN, which starts no
-        # workflow run and notifies nobody.
-        git config user.name 'github-actions[bot]'
-        git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
-        git tag --force --annotate "$TAG" --message "Nightly build $(date -u '+%Y-%m-%d')" "$SHA"
-        # Not fatal: whatever refuses the tag, a nightly is still worth publishing
-        # without its source links being exact.
-        git push --force origin "refs/tags/${TAG}" || {
-          echo "::warning::could not move the ${TAG} tag, see the error above. It may mean a ruleset restricts tag creation or updates on ${REPO}, or that the name once belonged to an immutable release that was deleted. The release is still published; its source links and the compare link at the end of its notes will point at whichever commit the tag already had."
-        }
-
-        header=$(printf 'Automatic build of the `%s` branch, rebuilt every night. Not meant for production use.\n\nCommit: %s\nBuilt: %s UTC' \
-          "$BRANCH" "$SHA" "$(date -u '+%Y-%m-%d %H:%M')")
-
-        # What the nightly carries over the last stable release. previous_tag is
-        # passed explicitly: left to itself GitHub would take the most recent
-        # release, which is the nightly itself, and produce nothing.
-        previous_tag=$(gh release list --repo "$REPO" --exclude-pre-releases --limit 1 --json tagName --jq '.[0].tagName // empty' || true)
-        changelog=''
-        if [ -n "$previous_tag" ]; then
-          changelog=$(gh api "repos/${REPO}/releases/generate-notes" \
-            -f tag_name="$TAG" \
-            -f target_commitish="$SHA" \
-            -f previous_tag_name="$previous_tag" \
-            --jq '.body' || true)
-        fi
-        if [ -n "$changelog" ]; then
-          notes=$(printf '%s\n\n%s' "$header" "$changelog")
-        else
-          notes="$header"
-        fi
-        if ! gh release view "$TAG" --repo "$REPO" >/dev/null 2>&1; then
-          gh release create "$TAG" \
-            --repo "$REPO" \
-            --target "$BRANCH" \
-            --prerelease \
-            --title 'Nightly build' \
-            --notes "$notes"
-        fi
-
-        # Checked on the release rather than left to fail on the upload: the API
-        # answers a bare "Cannot upload assets to an immutable release", which
-        # says nothing about what to do. The check also covers the release this
-        # run just created, so the problem surfaces tonight and not tomorrow.
-        if [ "$(gh api "repos/${REPO}/releases/tags/${TAG}" --jq '.immutable // false')" = "true" ]; then
-          echo "::error::the ${TAG} release is immutable, so its archive cannot be replaced every night. Turn immutable releases off for ${REPO}, then delete the ${TAG} release and its tag before re-running. Note that deleting an immutable release burns its tag name for good, and nightly-tag then has to name another one."
-          exit 1
-        fi
-
-        gh release upload "$TAG" "$ARCHIVE" --clobber --repo "$REPO" || {
-          echo "::error::could not attach ${ARCHIVE##*/} to the ${TAG} release, see the error above. It may mean the release became immutable since it was created."
-          exit 1
-        }
-        gh release edit "$TAG" --repo "$REPO" --notes "$notes"
