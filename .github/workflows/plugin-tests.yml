@@ -275,7 +275,9 @@ jobs:
       - name: Find previous release
         working-directory: galette-core/galette/plugins/${{ env.PLUGIN }}
         run: |
-          PREVIOUS_RELEASE=$(git tag --list '[0-9]*' --sort=-v:refname --no-contains HEAD | head -n1)
+          # upgrades are supported from stable releases only; version sort
+          # would also put 1.0.0-beta1 before 1.0.0
+          PREVIOUS_RELEASE=$(git tag --list '[0-9]*' --sort=-v:refname --no-contains HEAD | grep -v -e '-' | head -n1)
           echo "PREVIOUS_RELEASE=$PREVIOUS_RELEASE" >> "$GITHUB_ENV"
           # no upgrade to check while database version is the same as in previous release
           dbver() { grep -oE "dbver: *'?[0-9.]+" | grep -oE '[0-9.]+$'; }
