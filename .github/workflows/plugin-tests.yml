@@ -151,11 +151,12 @@ jobs:
           else
             bin/console galette:install -v --dbtype=mysql --dbhost=127.0.0.1 --dbname=galette_tests --dbuser=galette_tests --dbpass=g@l3tte --admin=admin --password=admin --no-interaction -w
           fi
-          # a plugin without tables is only enabled
+          # a plugin without tables is enabled once found; --all, as naming an
+          # already enabled plugin fails
           if [ -d "galette/plugins/$PLUGIN/scripts" ]; then
             bin/console galette:plugins:install-db --no-interaction "$PLUGIN"
           else
-            bin/console galette:plugins:enable "$PLUGIN"
+            bin/console galette:plugins:enable --all
           fi
 
       - name: Unit tests
