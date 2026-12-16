@@ -47,6 +47,37 @@ What the plugin provides:
 - optionally a `tests/e2e/setup.sh`, run with bash from the plugin directory after the
   database is installed and before the fixtures are seeded, with `GALETTE_PATH` set to core.
 
+### Plugin lint
+
+[`.github/workflows/plugin-lint.yml`](.github/workflows/plugin-lint.yml) checks a plugin with
+the tools and rules of Galette core: PHP_CodeSniffer, php-cs-fixer, Rector, Twig CS, PHPStan
+and the files headers on the lowest and highest supported PHP versions, then ESLint and the
+build of its JavaScript.
+
+```yaml
+jobs:
+  lint:
+    permissions:
+      contents: read
+    uses: galette/.github/.github/workflows/plugin-lint.yml@main
+    with:
+      project-name: Galette Events plugin
+      start-year: '2018'
+```
+
+| Input | Default | Description |
+|-------|---------|-------------|
+| `plugin` | repository name | Plugin directory name |
+| `galette-ref` | `develop` | Galette core branch or tag to check against |
+| `project-name` | | Project name of the files headers |
+| `start-year` | | First year of the files headers copyright |
+| `project-url` | | Project URL of the files headers, when it is not the Galette one |
+
+The plugin `.php-cs-fixer.dist.php` and `phpstan.neon` include the core ones, see
+"Code quality" in `galette/docs/plugins.md` of Galette core; PHP_CodeSniffer, Rector and
+ESLint need no plugin configuration. Dependencies of a plugin `composer.json` are installed
+before the checks; JavaScript is built by `npm run build` when `package.json` has such a script.
+
 ## Scheduled workflows
 
 ### Fider and issues

@@ -1,0 +1,208 @@
+name: Plugin lint
+
+# Static checks of a plugin, with the tools and rules of Galette core (see
+# galette/galette galette/docs/plugins.md, "Code quality"): PHP_CodeSniffer,
+# php-cs-fixer, Rector, Twig CS, PHPStan, files headers and ESLint.
+#
+# The plugin is checked out in galette/plugins/ of core, where the core
+# configurations find it: .phpcs.xml from a parent directory, php-cs-fixer
+# and PHPStan from the plugin configuration files, Rector and ESLint from
+# the core root.
+
+on:
+  workflow_call:
+    inputs:
+      plugin:
+        description: 'Plugin directory name (defaults to the repository name)'
+        type: string
+        required: false
+        default: ''
+      galette-ref:
+        description: 'Galette core branch or tag to check against'
+        type: string
+        required: false
+        default: 'develop'
+      project-name:
+        description: 'Project name of the files headers, "Galette Events plugin" for example'
+        type: string
+        required: true
+      start-year:
+        description: 'First year of the files headers copyright'
+        type: string
+        required: true
+      project-url:
+        description: 'Project URL of the files headers, when it is not the Galette one'
+        type: string
+        required: false
+        default: ''
+
+jobs:
+  setup-matrix:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      matrix: ${{ steps.gen.outputs.matrix }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - id: gen
+        uses: galette/.github/actions/matrix-generator@main
+        with:
+          target: lint
+
+  php:
+    runs-on: ubuntu-latest
+    needs: setup-matrix
+    name: "Lint on PHP ${{ matrix.php-version }}"
+    permissions:
+      contents: read
+    env:
+      PLUGIN: ${{ inputs.plugin || github.event.repository.name }}
+
+    strategy:
+      matrix: ${{ fromJSON(needs.setup-matrix.outputs.matrix) }}
+      fail-fast: false
+
+    steps:
+      - name: PHP
+        uses: shivammathur/setup-php@v2
+        with:
+          php-version: ${{ matrix.php-version }}
+          tools: composer
+          coverage: none
+
+      - name: Checkout Galette core
+        uses: actions/checkout@v7
+        with:
+          repository: galette/galette
+          path: galette-core
+          fetch-depth: 1
+          ref: ${{ inputs.galette-ref }}
+          persist-credentials: false
+
+      - name: Checkout plugin
+        uses: actions/checkout@v7
+        with:
+          path: galette-core/galette/plugins/${{ env.PLUGIN }}
+          persist-credentials: false
+
+      - name: Get composer cache directory
+        id: composer-cache
+        run: |
+          echo "dir=$(composer config cache-files-dir)" >> "$GITHUB_OUTPUT"
+
+      - name: Cache dependencies
+        uses: actions/cache@v6
+        with:
+          path: ${{ steps.composer-cache.outputs.dir }}
+          key: ${{ runner.os }}-composer-${{ hashFiles('**/composer.json') }}
+          restore-keys: ${{ runner.os }}-composer-
+
+      - name: Install dependencies
+        working-directory: galette-core
+        run: composer install --ignore-platform-reqs --no-progress
+
+      - name: Install plugin dependencies
+        working-directory: galette-core/galette/plugins/${{ env.PLUGIN }}
+        run: |
+          if [ -f composer.json ]; then
+            composer install --ignore-platform-reqs --no-progress
+          fi
+
+      - name: CS
+        working-directory: galette-core/galette/plugins/${{ env.PLUGIN }}
+        run: ../../vendor/bin/phpcs lib/ tests/ ./*.php
+
+      - name: CS Fixer
+        if: matrix.php-is-min
+        working-directory: galette-core/galette/plugins/${{ env.PLUGIN }}
+        run: ../../vendor/bin/php-cs-fixer check --show-progress=dots --verbose --diff
+
+      # Core configuration, with the plugin paths given on the command line;
+      # run from the core root, where withPhpSets() reads the PHP version
+      - name: Rector
+        if: matrix.php-is-min
+        working-directory: galette-core
+        run: |
+          galette/vendor/bin/rector process --dry-run --ansi \
+            "galette/plugins/$PLUGIN/lib" \
+            "galette/plugins/$PLUGIN/tests" \
+            galette/plugins/"$PLUGIN"/*.php
+
+      - name: Twig CS
+        working-directory: galette-core/galette/plugins/${{ env.PLUGIN }}
+        run: |
+          if [ -d templates/default ]; then
+            ../../vendor/bin/twigcs templates/default --severity error --display blocking
+          fi
+
+      - name: PHPStan
+        working-directory: galette-core/galette/plugins/${{ env.PLUGIN }}
+        run: ../../vendor/bin/phpstan analyze --ansi --memory-limit=2G --no-interaction --no-progress
+
+      - name: Headers
+        working-directory: galette-core
+        env:
+          PROJECT_NAME: ${{ inputs.project-name }}
+          START_YEAR: ${{ inputs.start-year }}
+          PROJECT_URL: ${{ inputs.project-url }}
+        run: |
+          ./bin/console galette:headers:check \
+            --project-name="$PROJECT_NAME" \
+            --start-year="$START_YEAR" \
+            ${PROJECT_URL:+--project-url="$PROJECT_URL"} \
+            --directory="galette/plugins/$PLUGIN"
+
+  js:
+    runs-on: ubuntu-latest
+    name: "Lint JavaScript"
+    permissions:
+      contents: read
+    env:
+      PLUGIN: ${{ inputs.plugin || github.event.repository.name }}
+
+    steps:
+      - name: Checkout Galette core
+        uses: actions/checkout@v7
+        with:
+          repository: galette/galette
+          path: galette-core
+          fetch-depth: 1
+          ref: ${{ inputs.galette-ref }}
+          persist-credentials: false
+
+      - name: Checkout plugin
+        uses: actions/checkout@v7
+        with:
+          path: galette-core/galette/plugins/${{ env.PLUGIN }}
+          persist-credentials: false
+
+      - name: Cache npm dependencies
+        uses: actions/cache@v6
+        with:
+          path: ~/.npm
+          key: "${{ runner.os }}-npm-${{ hashFiles('galette-core/package-lock.json', 'galette-core/galette/plugins/*/package-lock.json') }}"
+          restore-keys: ${{ runner.os }}-npm-
+
+      - name: Install dependencies
+        working-directory: galette-core
+        run: npm ci --ignore-scripts --no-audit --no-fund
+
+      # A plugin without any JavaScript has nothing to lint
+      - name: ESLint
+        working-directory: galette-core
+        run: npx eslint --no-error-on-unmatched-pattern "galette/plugins/$PLUGIN"
+
+      - name: Build
+        working-directory: galette-core/galette/plugins/${{ env.PLUGIN }}
+        run: |
+          if [ -f package.json ] && jq -e '.scripts.build' package.json > /dev/null; then
+            if [ -f package-lock.json ]; then
+              npm ci --no-audit --no-fund
+            else
+              npm install --no-audit --no-fund
+            fi
+            npm run build
+          fi
