@@ -78,6 +78,37 @@ The plugin `.php-cs-fixer.dist.php` and `phpstan.neon` include the core ones, se
 ESLint need no plugin configuration. Dependencies of a plugin `composer.json` are installed
 before the checks; JavaScript is built by `npm run build` when `package.json` has such a script.
 
+### Plugin tests
+
+[`.github/workflows/plugin-tests.yml`](.github/workflows/plugin-tests.yml) runs the PHPUnit
+tests of a plugin on the Galette core PHP versions and databases matrix (only the always run
+jobs on pull requests), and tests its database upgrade from the previous release tag.
+
+```yaml
+jobs:
+  tests:
+    permissions:
+      contents: read
+    uses: galette/.github/.github/workflows/plugin-tests.yml@main
+    with:
+      tests-path: tests/GaletteEvents/
+    secrets:
+      CODECOV_TOKEN: ${{ secrets.CODECOV_TOKEN }}
+```
+
+| Input | Default | Description |
+|-------|---------|-------------|
+| `plugin` | repository name | Plugin directory name |
+| `galette-ref` | `develop` | Galette core branch or tag to test against |
+| `tests-path` | | PHPUnit tests directory |
+| `upgrade` | `true` | Test the database upgrade from the previous release |
+| `before-tests` | | Shell commands run from the plugin directory right before PHPUnit |
+
+Tests use the plugin `tests/TestsBootstrap.php`. The plugin tables are installed when it has a
+`scripts/` directory, otherwise it is only enabled. With a `CODECOV_TOKEN` secret, the coverage
+job of the matrix sends the coverage of the plugin `lib/` to Codecov; without it (pull requests
+from forks for example), no coverage is computed.
+
 ## Scheduled workflows
 
 ### Fider and issues
