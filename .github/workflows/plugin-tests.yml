@@ -1,0 +1,317 @@
+name: Plugin tests
+
+# PHPUnit tests of a plugin, on the Galette core databases and PHP versions
+# matrix, with the code coverage of the plugin lib/ sent to Codecov from the
+# coverage job; and its database upgrade from the previous release.
+#
+# The plugin is checked out in galette/plugins/ of core, and its tests run
+# with its own bootstrap, tests/TestsBootstrap.php.
+
+on:
+  workflow_call:
+    inputs:
+      plugin:
+        description: 'Plugin directory name (defaults to the repository name)'
+        type: string
+        required: false
+        default: ''
+      galette-ref:
+        description: 'Galette core branch or tag to test against'
+        type: string
+        required: false
+        default: 'develop'
+      tests-path:
+        description: 'PHPUnit tests directory, "tests/GaletteEvents/" for example'
+        type: string
+        required: true
+      upgrade:
+        description: 'Test the database upgrade from the previous release'
+        type: boolean
+        required: false
+        default: true
+      before-tests:
+        description: 'Shell commands run from the plugin directory right before PHPUnit, in the same step'
+        type: string
+        required: false
+        default: ''
+    secrets:
+      CODECOV_TOKEN:
+        description: 'Codecov upload token; no coverage without it'
+        required: false
+
+jobs:
+  setup-matrix:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      matrix: ${{ steps.gen.outputs.matrix }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - id: gen
+        uses: galette/.github/actions/matrix-generator@main
+        with:
+          # the whole matrix on pushes, tags and manual runs of the plugin
+          # repository; the always run jobs on pull requests and forks
+          all-jobs: ${{ github.event_name != 'pull_request' && github.repository_owner == 'galette-plugins' }}
+
+  unit:
+    runs-on: ubuntu-latest
+    needs: setup-matrix
+    name: PHP ${{ matrix.php-version }} ${{ matrix.db-image }}${{ matrix.coverage == 'pcov' && ' (with coverage)' || '' }}
+    permissions:
+      contents: read
+
+    strategy:
+      matrix: ${{ fromJSON(needs.setup-matrix.outputs.matrix) }}
+      fail-fast: false
+
+    env:
+      DB: ${{ matrix.db-image }}
+      PLUGIN: ${{ inputs.plugin || github.event.repository.name }}
+
+    services:
+      db:
+        image: ${{ matrix.db-image }}
+        # Provide env variables for both mysql and pgsql
+        env:
+          POSTGRES_USER: galette_tests
+          POSTGRES_PASSWORD: g@l3tte
+          POSTGRES_DB: galette_tests
+          MYSQL_USER: galette_tests
+          MYSQL_PASSWORD: g@l3tte
+          MYSQL_ROOT_PASSWORD: g@l3tte
+          MYSQL_DATABASE: galette_tests
+        ports:
+          - 3306:3306
+          - 5432:5432
+        options: >-
+          --health-cmd="bash -c 'if [[ -n $(command -v pg_isready) ]]; then pg_isready; else if [[ -n $(command -v mysqladmin) ]]; then mysqladmin ping; else mariadb-admin ping; fi fi'"
+          --health-interval=10s
+          --health-timeout=5s
+          --health-retries=10
+
+    steps:
+      # secrets are not given to pull requests from forks: no coverage there
+      - name: Check coverage
+        id: coverage
+        env:
+          HAS_TOKEN: ${{ secrets.CODECOV_TOKEN != '' }}
+          COVERAGE: ${{ matrix.coverage }}
+        run: |
+          if [ "$COVERAGE" = "pcov" ] && [ "$HAS_TOKEN" = "true" ]; then
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: PHP
+        uses: shivammathur/setup-php@v2
+        with:
+          php-version: ${{ matrix.php-version }}
+          tools: composer
+          coverage: ${{ steps.coverage.outputs.enabled == 'true' && 'pcov' || 'none' }}
+          extensions: apcu
+          ini-values: apc.enable_cli=1
+
+      - name: Show database version
+        run: |
+          docker exec ${{ job.services.db.id }} bash -c "if [[ -n \$(command -v psql) ]]; then psql --version; else if [[ -n \$(command -v mysql) ]]; then mysql --version; else mariadb --version; fi fi"
+
+      - name: Build Galette
+        uses: galette/.github/actions/build-galette@main
+        with:
+          php-version: ${{ matrix.php-version }}
+          galette-ref: ${{ inputs.galette-ref }}
+
+      - name: Checkout plugin
+        uses: actions/checkout@v7
+        with:
+          path: galette-core/galette/plugins/${{ env.PLUGIN }}
+          persist-credentials: false
+
+      - name: Install plugin dependencies
+        working-directory: galette-core/galette/plugins/${{ env.PLUGIN }}
+        run: |
+          if [ -f composer.json ]; then
+            composer install --ignore-platform-reqs --no-progress
+          fi
+
+      - name: Compile translations
+        working-directory: galette-core
+        run: bin/console galette:compile-locales "$PLUGIN"
+
+      - name: Install Galette and the plugin
+        working-directory: galette-core
+        run: |
+          if [[ "$DB" == postgres* ]]; then
+            bin/console galette:install -v --dbtype=pgsql --dbhost=localhost --dbname=galette_tests --dbuser=galette_tests --dbpass=g@l3tte --admin=admin --password=admin --no-interaction -w
+          else
+            bin/console galette:install -v --dbtype=mysql --dbhost=127.0.0.1 --dbname=galette_tests --dbuser=galette_tests --dbpass=g@l3tte --admin=admin --password=admin --no-interaction -w
+          fi
+          # a plugin without tables is only enabled
+          if [ -d "galette/plugins/$PLUGIN/scripts" ]; then
+            bin/console galette:plugins:install-db --no-interaction "$PLUGIN"
+          else
+            bin/console galette:plugins:enable "$PLUGIN"
+          fi
+
+      - name: Unit tests
+        working-directory: galette-core/galette/plugins/${{ env.PLUGIN }}
+        env:
+          BEFORE_TESTS: ${{ inputs.before-tests }}
+          TESTS_PATH: ${{ inputs.tests-path }}
+          WITH_COVERAGE: ${{ steps.coverage.outputs.enabled }}
+        run: |
+          eval "$BEFORE_TESTS"
+          if [ "$WITH_COVERAGE" = "true" ]; then
+            COVERAGE_ARGS=(--coverage-filter lib --coverage-clover clover.xml)
+          else
+            COVERAGE_ARGS=(--no-coverage)
+          fi
+          ../../vendor/bin/phpunit --test-suffix=.php --bootstrap tests/TestsBootstrap.php \
+            "${COVERAGE_ARGS[@]}" --process-isolation "$TESTS_PATH"
+
+      - name: Upload code coverage
+        uses: codecov/codecov-action@v7
+        with:
+          files: clover.xml
+          working-directory: galette-core/galette/plugins/${{ env.PLUGIN }}
+          token: ${{ secrets.CODECOV_TOKEN }}
+        if: steps.coverage.outputs.enabled == 'true'
+
+      - name: Sanitize database image name for artifact upload
+        if: failure()
+        id: sanitize
+        env:
+          DB_IMAGE: ${{ matrix.db-image }}
+        run: echo "db_image=${DB_IMAGE//[:\/]/-}" >> "$GITHUB_OUTPUT"
+
+      - name: Upload test data (logs, photos, etc.)
+        uses: actions/upload-artifact@v7
+        if: failure()
+        with:
+          name: test-data-${{ matrix.php-version }}-${{ steps.sanitize.outputs.db_image }}
+          path: |
+            galette-core/tests/tests-data/
+            galette-core/galette/data/logs/
+            galette-core/galette/data/photos/
+          retention-days: 7
+          if-no-files-found: ignore
+
+  upgrade:
+    runs-on: ubuntu-latest
+    if: inputs.upgrade
+    name: Upgrade from previous release on ${{ matrix.db-image }}
+    permissions:
+      contents: read
+
+    strategy:
+      matrix:
+        db-image: ['mysql:8.4', 'mariadb:11', 'postgres:17']
+      fail-fast: false
+
+    env:
+      DB: ${{ matrix.db-image }}
+      PLUGIN: ${{ inputs.plugin || github.event.repository.name }}
+
+    services:
+      db:
+        image: ${{ matrix.db-image }}
+        env:
+          POSTGRES_USER: galette_tests
+          POSTGRES_PASSWORD: g@l3tte
+          POSTGRES_DB: galette_tests
+          MYSQL_USER: galette_tests
+          MYSQL_PASSWORD: g@l3tte
+          MYSQL_ROOT_PASSWORD: g@l3tte
+          MYSQL_DATABASE: galette_tests
+        ports:
+          - 3306:3306
+          - 5432:5432
+        options: >-
+          --health-cmd="bash -c 'if [[ -n $(command -v pg_isready) ]]; then pg_isready; else if [[ -n $(command -v mysqladmin) ]]; then mysqladmin ping; else mariadb-admin ping; fi fi'"
+          --health-interval=10s
+          --health-timeout=5s
+          --health-retries=10
+
+    steps:
+      - name: PHP
+        uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.4'
+          tools: composer
+          coverage: none
+          extensions: apcu
+          ini-values: apc.enable_cli=1
+
+      - name: Build Galette
+        uses: galette/.github/actions/build-galette@main
+        with:
+          php-version: '8.4'
+          galette-ref: ${{ inputs.galette-ref }}
+
+      - name: Checkout plugin
+        uses: actions/checkout@v7
+        with:
+          path: galette-core/galette/plugins/${{ env.PLUGIN }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Install plugin dependencies
+        working-directory: galette-core/galette/plugins/${{ env.PLUGIN }}
+        run: |
+          if [ -f composer.json ]; then
+            composer install --ignore-platform-reqs --no-progress
+          fi
+
+      - name: Compile translations
+        working-directory: galette-core
+        run: bin/console galette:compile-locales "$PLUGIN"
+
+      - name: Find previous release
+        working-directory: galette-core/galette/plugins/${{ env.PLUGIN }}
+        run: |
+          PREVIOUS_RELEASE=$(git tag --list '[0-9]*' --sort=-v:refname --no-contains HEAD | head -n1)
+          echo "PREVIOUS_RELEASE=$PREVIOUS_RELEASE" >> "$GITHUB_ENV"
+          # no upgrade to check while database version is the same as in previous release
+          dbver() { grep -oE "dbver: *'?[0-9.]+" | grep -oE '[0-9.]+$'; }
+          previous=$(git show "$PREVIOUS_RELEASE:_define.php" | dbver || true)
+          current=$(dbver < _define.php)
+          if [ -z "$previous" ] || awk -v a="$previous" -v b="$current" 'BEGIN { exit !(a + 0 != b + 0) }'; then
+            echo "DB_CHANGED=1" >> "$GITHUB_ENV"
+          fi
+
+      - name: Install previous release
+        working-directory: galette-core
+        env:
+          PGPASSWORD: g@l3tte
+        run: |
+          if [[ "$DB" == postgres* ]]; then
+            bin/console galette:install -v --dbtype=pgsql --dbhost=localhost --dbname=galette_tests --dbuser=galette_tests --dbpass=g@l3tte --admin=admin --password=admin --no-interaction -w
+            git -C "galette/plugins/$PLUGIN" show "$PREVIOUS_RELEASE:scripts/pgsql.sql" \
+              | psql -v ON_ERROR_STOP=1 -h localhost -U galette_tests galette_tests
+          else
+            bin/console galette:install -v --dbtype=mysql --dbhost=127.0.0.1 --dbname=galette_tests --dbuser=galette_tests --dbpass=g@l3tte --admin=admin --password=admin --no-interaction -w
+            git -C "galette/plugins/$PLUGIN" show "$PREVIOUS_RELEASE:scripts/mysql.sql" \
+              | mysql -u galette_tests --password=g@l3tte -h 127.0.0.1 -P 3306 galette_tests
+          fi
+
+      - name: Upgrade
+        if: env.DB_CHANGED == '1'
+        working-directory: galette-core
+        run: |
+          bin/console galette:plugins:install-db --no-interaction "$PLUGIN" | tee upgrade.log
+          grep -q "Database for plugin \"$PLUGIN\" upgraded" upgrade.log
+
+      - name: Unit tests
+        working-directory: galette-core/galette/plugins/${{ env.PLUGIN }}
+        env:
+          BEFORE_TESTS: ${{ inputs.before-tests }}
+          TESTS_PATH: ${{ inputs.tests-path }}
+        run: |
+          eval "$BEFORE_TESTS"
+          ../../vendor/bin/phpunit --test-suffix=.php --bootstrap tests/TestsBootstrap.php \
+            --no-coverage --process-isolation "$TESTS_PATH"
