@@ -52,7 +52,7 @@ jobs:
 
     services:
       db:
-        image: postgres:17
+        image: public.ecr.aws/docker/library/postgres:17
         env:
           POSTGRES_USER: galette_tests
           POSTGRES_PASSWORD: g@l3tte
@@ -67,7 +67,7 @@ jobs:
 
       # Local SMTP catcher: captures mail without ever delivering it
       mailpit:
-        image: axllent/mailpit:latest
+        image: ghcr.io/axllent/mailpit:latest
         ports:
           - 1025:1025
           - 8025:8025
