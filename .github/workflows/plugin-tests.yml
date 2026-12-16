@@ -74,7 +74,7 @@ jobs:
 
     services:
       db:
-        image: ${{ matrix.db-image }}
+        image: public.ecr.aws/docker/library/${{ matrix.db-image }}
         # Provide env variables for both mysql and pgsql
         env:
           POSTGRES_USER: galette_tests
@@ -220,7 +220,7 @@ jobs:
 
     services:
       db:
-        image: ${{ matrix.db-image }}
+        image: public.ecr.aws/docker/library/${{ matrix.db-image }}
         env:
           POSTGRES_USER: galette_tests
           POSTGRES_PASSWORD: g@l3tte
