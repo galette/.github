@@ -27,6 +27,9 @@ jobs:
     uses: galette/.github/.github/workflows/plugin-e2e.yml@main
     with:
       galette-ref: master
+      dockerhub-username: ${{ vars.DOCKERHUB_USERNAME }}
+    secrets:
+      DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
 ```
 
 | Input | Default | Description |
@@ -35,6 +38,7 @@ jobs:
 | `galette-ref` | `develop` | Galette core branch or tag to test against |
 | `php-version` | `8.5` | PHP version |
 | `check-url` | | Path that must not answer 404 once the server is up |
+| `dockerhub-username` | | Docker Hub user to pull service images with |
 
 The calling job sets the token permissions: the workflow runs code of the tested branch
 and needs nothing more than reading the repository.
@@ -92,8 +96,10 @@ jobs:
     uses: galette/.github/.github/workflows/plugin-tests.yml@main
     with:
       tests-path: tests/GaletteEvents/
+      dockerhub-username: ${{ vars.DOCKERHUB_USERNAME }}
     secrets:
       CODECOV_TOKEN: ${{ secrets.CODECOV_TOKEN }}
+      DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
 ```
 
 | Input | Default | Description |
@@ -103,11 +109,19 @@ jobs:
 | `tests-path` | | PHPUnit tests directory |
 | `upgrade` | `true` | Test the database upgrade from the previous release |
 | `before-tests` | | Shell commands run from the plugin directory right before PHPUnit |
+| `dockerhub-username` | | Docker Hub user to pull service images with |
 
 Tests use the plugin `tests/TestsBootstrap.php`. The plugin tables are installed when it has a
 `scripts/` directory, otherwise it is only enabled. With a `CODECOV_TOKEN` secret, the coverage
 job of the matrix sends the coverage of the plugin `lib/` to Codecov; without it (pull requests
 from forks for example), no coverage is computed.
+
+### Service images
+
+Both test workflows pull their database image from Docker Hub, logged in with
+`dockerhub-username` and the `DOCKERHUB_TOKEN` secret: anonymous pulls hit the rate limits
+on the shared runner IPs. Without a user, and on pull requests from forks, which get no
+secrets, images come from `mirror.gcr.io`, the Docker Hub mirror of Google.
 
 ## Scheduled workflows
 

@@ -34,7 +34,15 @@ on:
         type: string
         required: false
         default: ''
+      dockerhub-username:
+        description: 'Docker Hub user to pull service images with, vars.DOCKERHUB_USERNAME for example; without it, images come from mirror.gcr.io'
+        type: string
+        required: false
+        default: ''
     secrets:
+      DOCKERHUB_TOKEN:
+        description: 'Docker Hub access token of dockerhub-username'
+        required: false
       CODECOV_TOKEN:
         description: 'Codecov upload token; no coverage without it'
         required: false
@@ -74,7 +82,10 @@ jobs:
 
     services:
       db:
-        image: public.ecr.aws/docker/library/${{ matrix.db-image }}
+        image: ${{ (github.event.pull_request.head.repo.fork || inputs.dockerhub-username == '') && 'mirror.gcr.io/library/' || '' }}${{ matrix.db-image }}
+        credentials:
+          username: ${{ inputs.dockerhub-username }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
         # Provide env variables for both mysql and pgsql
         env:
           POSTGRES_USER: galette_tests
@@ -220,7 +231,10 @@ jobs:
 
     services:
       db:
-        image: public.ecr.aws/docker/library/${{ matrix.db-image }}
+        image: ${{ (github.event.pull_request.head.repo.fork || inputs.dockerhub-username == '') && 'mirror.gcr.io/library/' || '' }}${{ matrix.db-image }}
+        credentials:
+          username: ${{ inputs.dockerhub-username }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
         env:
           POSTGRES_USER: galette_tests
           POSTGRES_PASSWORD: g@l3tte
