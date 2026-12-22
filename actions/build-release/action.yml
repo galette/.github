@@ -182,7 +182,8 @@ runs:
         # Fomantic and gulp produce this one, and bin/release keeps it where it
         # deletes the unminified siblings. Without it the archive would ship a
         # Galette with no interface.
-        if ! grep -qx "${prefix}/galette/webroot/themes/default/ui/semantic.min.css" <<< "$entries"; then
+        # The base theme is "classic" from Galette 2.0 on, "default" before.
+        if ! grep -Eqx "${prefix}/galette/webroot/themes/(classic|default)/ui/semantic\.min\.css" <<< "$entries"; then
           echo "::error::the assets were not built: no semantic.min.css in ${name}"
           exit 1
         fi
