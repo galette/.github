@@ -1,7 +1,7 @@
 name: Plugin lint
 
 # Static checks of a plugin, with the tools and rules of Galette core (see
-# galette/galette galette/docs/plugins.md, "Code quality"): PHP_CodeSniffer,
+# galette/galette galette/docs/PLUGINS.md, "Code quality"): PHP_CodeSniffer,
 # php-cs-fixer, Rector, Twig CS, PHPStan, files headers and ESLint.
 #
 # The plugin is checked out in galette/plugins/ of core, where the core
