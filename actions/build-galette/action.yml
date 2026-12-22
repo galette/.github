@@ -92,7 +92,14 @@ runs:
       shell: bash
       working-directory: ${{ steps.set-paths.outputs.galette-path }}
       run: |
-        echo "semantichash=$(tar cf - --sort=name ./ui --mtime='UTC 2025-01-01' | sha1sum | cut -d' ' -f1)" >> $GITHUB_OUTPUT
+        # what assets are built from, then what builds them; some are missing from older branches
+        sources=(ui)
+        for file in gulpfile.js semantic.json package.json package-lock.json bin/build-fomantic.mjs; do
+          if [ -f "$file" ]; then
+            sources+=("$file")
+          fi
+        done
+        echo "semantichash=$(tar cf - --sort=name --mtime='UTC 2025-01-01' "${sources[@]}" | sha1sum | cut -d' ' -f1)" >> $GITHUB_OUTPUT
 
     - name: Cache Galette built assets
       id: cache-assets
