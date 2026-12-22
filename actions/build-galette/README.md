@@ -105,7 +105,7 @@ Otherwise, the action will:
 1. **Show versions:** Displays PHP, Composer, Node, and npm versions for troubleshooting
 2. **Composer cache:** Sets up Composer cache based on PHP version and `composer.lock` hash
 3. **npm cache:** Sets up npm cache based on `package-lock.json` hash
-4. **Semantic hash:** Calculates a hash of the `./ui` directory content (if assets cache is enabled)
+4. **Semantic hash:** Calculates a hash of the `./ui` directory, the build scripts and the npm lockfile (if assets cache is enabled)
 5. **Assets cache:** Restores built assets from cache if available (covers `galette/webroot/themes/` and `galette/webroot/assets/`)
 6. **Install dependencies:** Runs `bin/install_deps` which handles Composer install and npm build (skips npm build if assets were restored from cache)
 
@@ -113,9 +113,9 @@ Otherwise, the action will:
 
 - **Composer**: `{os}-composer-{php-version}-{composer.lock hash}`
 - **npm**: `{os}-npm-{package-lock.json hash}`
-- **Assets**: `{os}-galette-{semantic hash of ui/ directory}`
+- **Assets**: `{os}-galette-{semantic hash}`
 
-The semantic hash for assets is based on the content of the `ui/` source directory, ensuring the cache is invalidated only when source files change, not when lockfiles are updated.
+The semantic hash for assets is based on the `ui/` source directory, `gulpfile.js`, `semantic.json`, `bin/build-fomantic.mjs`, `package.json` and `package-lock.json`: the cache is invalidated when the sources, the way they are built or the bundled libraries change.
 
 ## Notes
 
