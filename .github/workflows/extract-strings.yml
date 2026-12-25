@@ -1,0 +1,154 @@
+name: Extract strings
+
+# Extracts the translatable strings of Galette core or of a plugin, with
+# "bin/console dev:extract" of core. When strings have changed, the POT file
+# and the en_US one are pushed by the bot to the bot/extract-strings branch,
+# and a pull request is opened, or updated.
+#
+# Changes of references only (file names and lines) open no pull request.
+
+on:
+  workflow_call:
+    inputs:
+      plugin:
+        description: 'Plugin directory name (defaults to the repository name; unused for Galette core)'
+        type: string
+        required: false
+        default: ''
+      galette-ref:
+        description: 'Galette core branch or tag to extract with'
+        type: string
+        required: false
+        default: 'develop'
+      base:
+        description: 'Branch strings are extracted from, and the pull request is opened against'
+        type: string
+        required: false
+        default: 'develop'
+      bot-client-id:
+        description: 'Client ID of the GitHub App that pushes the branch and opens the pull request'
+        type: string
+        required: true
+    secrets:
+      BOT_PRIVATE_KEY:
+        description: 'Private key of the GitHub App'
+        required: true
+
+jobs:
+  extract:
+    runs-on: ubuntu-latest
+    name: Extract strings
+    permissions:
+      contents: read
+
+    env:
+      # empty for Galette core
+      PLUGIN: ${{ github.repository != 'galette/galette' && (inputs.plugin || github.event.repository.name) || '' }}
+      BRANCH: bot/extract-strings
+      BASE: ${{ inputs.base }}
+
+    steps:
+      - name: PHP
+        uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.4'
+          tools: composer
+          coverage: none
+
+      - name: Build Galette
+        uses: galette/.github/actions/build-galette@main
+        with:
+          php-version: '8.4'
+          # core strings are extracted from the base branch itself
+          galette-ref: ${{ github.repository == 'galette/galette' && inputs.base || inputs.galette-ref }}
+
+      - name: Checkout plugin
+        if: env.PLUGIN != ''
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.base }}
+          path: galette-core/galette/plugins/${{ env.PLUGIN }}
+          persist-credentials: false
+
+      - name: Gettext tools
+        run: |
+          if ! command -v xgettext >/dev/null || ! command -v msginit >/dev/null; then
+            sudo apt-get update
+            sudo apt-get install -y gettext
+          fi
+
+      - name: Set paths
+        run: |
+          if [ -n "$PLUGIN" ]; then
+            echo "REPO_PATH=galette-core/galette/plugins/$PLUGIN" >> "$GITHUB_ENV"
+            echo "LANG_PATH=lang" >> "$GITHUB_ENV"
+          else
+            echo "REPO_PATH=galette-core" >> "$GITHUB_ENV"
+            echo "LANG_PATH=galette/lang" >> "$GITHUB_ENV"
+          fi
+
+      - name: Extract strings
+        working-directory: galette-core
+        run: |
+          if [ -n "$PLUGIN" ]; then
+            bin/console dev:extract "$PLUGIN"
+          else
+            bin/console dev:extract
+          fi
+
+      # references and dates are not worth a pull request
+      - name: Look for changes
+        id: changes
+        working-directory: ${{ env.REPO_PATH }}
+        run: |
+          git add --intent-to-add -- "$LANG_PATH"/*.pot "$LANG_PATH"/*_en_US.po
+          if git diff --quiet -I'^#:' -I'POT-Creation-Date' -I'PO-Revision-Date' -- "$LANG_PATH"; then
+            echo "Strings have not changed."
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+          else
+            git diff --stat -- "$LANG_PATH"
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Mint a bot token
+        id: app-token
+        if: steps.changes.outputs.changed == 'true'
+        uses: actions/create-github-app-token@v3
+        with:
+          client-id: ${{ inputs.bot-client-id }}
+          private-key: ${{ secrets.BOT_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: ${{ github.event.repository.name }}
+
+      - name: Push and open a pull request
+        if: steps.changes.outputs.changed == 'true'
+        working-directory: ${{ env.REPO_PATH }}
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          BOT_SLUG: ${{ steps.app-token.outputs.app-slug }}
+          REPOSITORY: ${{ github.repository }}
+        run: |
+          remote="https://x-access-token:${GH_TOKEN}@github.com/${REPOSITORY}.git"
+
+          # the branch may hold these strings already: pushing again would
+          # only cancel the approval of its pull request
+          if git fetch --quiet --depth=1 "$remote" "refs/heads/$BRANCH" 2>/dev/null \
+            && git diff --quiet -I'^#:' -I'POT-Creation-Date' -I'PO-Revision-Date' FETCH_HEAD -- "$LANG_PATH"; then
+            echo "Branch $BRANCH is up to date."
+          else
+            bot_id=$(gh api "/users/${BOT_SLUG}[bot]" --jq .id)
+            git config user.name "${BOT_SLUG}[bot]"
+            git config user.email "${bot_id}+${BOT_SLUG}[bot]@users.noreply.github.com"
+            git add -- "$LANG_PATH"/*.pot "$LANG_PATH"/*_en_US.po
+            git commit --quiet -m "Update translatable strings"
+            git push --force "$remote" "HEAD:refs/heads/$BRANCH"
+          fi
+
+          number=$(gh pr list --repo "$REPOSITORY" --head "$BRANCH" --base "$BASE" --state open --json number --jq '.[0].number // empty')
+          if [ -n "$number" ]; then
+            echo "Pull request #$number is open already."
+          else
+            gh pr create --repo "$REPOSITORY" --head "$BRANCH" --base "$BASE" \
+              --title "Update translatable strings" \
+              --body "Strings extracted by \`bin/console dev:extract\`: the POT file, and the en_US one made from it."
+          fi
