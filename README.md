@@ -109,6 +109,43 @@ Tests use the plugin `tests/TestsBootstrap.php`. The plugin tables are installed
 job of the matrix sends the coverage of the plugin `lib/` to Codecov; without it (pull requests
 from forks for example), no coverage is computed.
 
+### Extract strings
+
+[`.github/workflows/extract-strings.yml`](.github/workflows/extract-strings.yml) extracts the
+translatable strings of Galette core or of a plugin with `bin/console dev:extract` of core.
+When strings have changed, the bot pushes the POT file and the en_US one to the
+`bot/extract-strings` branch, and opens a pull request; an open one is updated. Nothing happens
+when only references (file names and lines) have changed.
+
+```yaml
+on:
+  schedule:
+    - cron: '17 5 * * 1'
+  workflow_dispatch:
+
+jobs:
+  extract:
+    if: github.repository_owner == 'galette-plugins' && github.ref == 'refs/heads/develop'
+    permissions:
+      contents: read
+    uses: galette/.github/.github/workflows/extract-strings.yml@main
+    with:
+      bot-client-id: ${{ vars.RELEASE_BOT_CLIENT_ID }}
+    secrets:
+      BOT_PRIVATE_KEY: ${{ secrets.RELEASE_BOT_PRIVATE_KEY }}
+```
+
+| Input | Default | Description |
+|-------|---------|-------------|
+| `plugin` | repository name | Plugin directory name; unused for Galette core |
+| `galette-ref` | `develop` | Galette core branch or tag to extract with |
+| `base` | `develop` | Branch strings are extracted from, and the pull request is opened against |
+| `bot-client-id` | | Client ID of the GitHub App that pushes the branch and opens the pull request |
+
+The `BOT_PRIVATE_KEY` secret is the private key of that GitHub App, which must be installed on
+the repository with write access to contents and pull requests. The token of the workflow itself
+only reads the repository.
+
 ## Scheduled workflows
 
 ### Fider and issues
