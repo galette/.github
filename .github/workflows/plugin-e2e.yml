@@ -62,9 +62,8 @@ jobs:
     services:
       db:
         image: ${{ (github.event.pull_request.head.repo.fork || inputs.dockerhub-username == '') && 'mirror.gcr.io/library/' || '' }}postgres:17
-        credentials:
-          username: ${{ inputs.dockerhub-username }}
-          password: ${{ secrets.DOCKERHUB_TOKEN }}
+        # an empty user or password is refused: no credentials at all without both
+        credentials: ${{ fromJSON(inputs.dockerhub-username != '' && secrets.DOCKERHUB_TOKEN != '' && format('{{"username":{0},"password":{1}}}', toJSON(inputs.dockerhub-username), toJSON(secrets.DOCKERHUB_TOKEN)) || '{}') }}
         env:
           POSTGRES_USER: galette_tests
           POSTGRES_PASSWORD: g@l3tte
