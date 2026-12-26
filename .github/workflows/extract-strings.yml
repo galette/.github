@@ -25,6 +25,11 @@ on:
         type: string
         required: false
         default: 'develop'
+      reviewer:
+        description: 'GitHub user asked to review the pull request'
+        type: string
+        required: false
+        default: 'trasher'
       bot-client-id:
         description: 'Client ID of the GitHub App that pushes the branch and opens the pull request'
         type: string
@@ -127,6 +132,7 @@ jobs:
           GH_TOKEN: ${{ steps.app-token.outputs.token }}
           BOT_SLUG: ${{ steps.app-token.outputs.app-slug }}
           REPOSITORY: ${{ github.repository }}
+          REVIEWER: ${{ inputs.reviewer }}
         run: |
           remote="https://x-access-token:${GH_TOKEN}@github.com/${REPOSITORY}.git"
 
@@ -135,6 +141,7 @@ jobs:
           if git fetch --quiet --depth=1 "$remote" "refs/heads/$BRANCH" 2>/dev/null \
             && git diff --quiet -I'^#:' -I'POT-Creation-Date' -I'PO-Revision-Date' FETCH_HEAD -- "$LANG_PATH"; then
             echo "Branch $BRANCH is up to date."
+            pushed=false
           else
             bot_id=$(gh api "/users/${BOT_SLUG}[bot]" --jq .id)
             git config user.name "${BOT_SLUG}[bot]"
@@ -142,13 +149,22 @@ jobs:
             git add -- "$LANG_PATH"/*.pot "$LANG_PATH"/*_en_US.po
             git commit --quiet -m "Update translatable strings"
             git push --force "$remote" "HEAD:refs/heads/$BRANCH"
+            pushed=true
           fi
 
           number=$(gh pr list --repo "$REPOSITORY" --head "$BRANCH" --base "$BASE" --state open --json number --jq '.[0].number // empty')
           if [ -n "$number" ]; then
             echo "Pull request #$number is open already."
           else
-            gh pr create --repo "$REPOSITORY" --head "$BRANCH" --base "$BASE" \
+            url=$(gh pr create --repo "$REPOSITORY" --head "$BRANCH" --base "$BASE" \
               --title "Update translatable strings" \
-              --body "Strings extracted by \`bin/console dev:extract\`: the POT file, and the en_US one made from it."
+              --body "Strings extracted by \`bin/console dev:extract\`: the POT file, and the en_US one made from it.")
+            echo "$url"
+            number=${url##*/}
+            pushed=true
+          fi
+
+          # ask again after a push: it cancels a previous approval
+          if [ "$pushed" = true ]; then
+            gh api --silent --method POST "/repos/$REPOSITORY/pulls/$number/requested_reviewers" -f "reviewers[]=$REVIEWER"
           fi
