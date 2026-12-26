@@ -4,6 +4,7 @@ Shared GitHub configuration of the Galette organization.
 
 ## Composite actions
 
+- [`actions/apt-install`](actions/apt-install/README.md): install system packages, whatever the Microsoft repository of the runner answers
 - [`actions/build-galette`](actions/build-galette/README.md): install Galette core with its dependencies and built assets
 - [`actions/build-release`](actions/build-release/README.md): build, check and attest a Galette core archive, for a tag or a nightly
 - [`actions/matrix-generator`](actions/matrix-generator/): PHP and database matrices of the CI jobs

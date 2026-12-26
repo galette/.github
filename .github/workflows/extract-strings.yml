@@ -76,11 +76,9 @@ jobs:
           persist-credentials: false
 
       - name: Gettext tools
-        run: |
-          if ! command -v xgettext >/dev/null || ! command -v msginit >/dev/null; then
-            sudo apt-get update
-            sudo apt-get install -y gettext
-          fi
+        uses: galette/.github/actions/apt-install@main
+        with:
+          packages: gettext
 
       - name: Set paths
         run: |

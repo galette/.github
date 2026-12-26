@@ -1,0 +1,20 @@
+name: 'Install system packages'
+description: 'Install apt packages on a hosted runner, without reading the Microsoft repository of its image'
+author: 'Galette Team'
+
+inputs:
+  packages:
+    description: 'Names of the packages to install, separated with spaces'
+    required: true
+
+runs:
+  using: "composite"
+  steps:
+    - name: Install packages
+      shell: bash
+      env:
+        PACKAGES: ${{ inputs.packages }}
+        APT_INSTALL: ${{ github.action_path }}/apt-install.sh
+      run: |
+        read -r -a packages <<< "$PACKAGES"
+        "$APT_INSTALL" "${packages[@]}"

@@ -128,11 +128,10 @@ runs:
     # MO files are not versioned: bin/release compiles them with msgfmt.
     - name: Gettext tools
       shell: bash
+      env:
+        APT_INSTALL: ${{ github.action_path }}/../apt-install/apt-install.sh
       run: |
-        if ! command -v msgfmt >/dev/null; then
-          sudo apt-get update
-          sudo apt-get install -y gettext
-        fi
+        "$APT_INSTALL" gettext
 
     # -l -d <dir> is what keeps the build off ssh.galette.eu: in local mode the
     # "does this release already exist?" check reads that directory and the
