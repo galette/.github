@@ -1,0 +1,205 @@
+name: Merge Weblate pull request
+
+# Approves and merges a pull request of Weblate when it only holds PO files
+# that compile, with neither a link nor HTML the source strings do not have,
+# and not too many changes. Otherwise it is left open, and a mail is sent.
+#
+# To be called on pull_request_target: the workflow is then the one of the
+# base branch, whatever the pull request holds. Files of the pull request are
+# only read as data, by a job without any secret; never check them out here.
+
+on:
+  workflow_call:
+    inputs:
+      number:
+        description: 'Number of the pull request'
+        type: number
+        required: true
+      path:
+        description: 'Pattern of the PO files; "*" does not go through directories'
+        type: string
+        required: false
+        default: 'lang/*.po'
+      branch:
+        description: 'Branch Weblate pushes to'
+        type: string
+        required: true
+      base:
+        description: 'Branch the pull request must be opened against'
+        type: string
+        required: false
+        default: 'develop'
+      max-new:
+        description: 'New translations above which the pull request is left open'
+        type: number
+        required: false
+        default: 300
+      max-rewritten:
+        description: 'Changed or erased translations above which the pull request is left open'
+        type: number
+        required: false
+        default: 20
+      max-unfuzzied:
+        description: 'Translations to check accepted as they were above which the pull request is left open'
+        type: number
+        required: false
+        default: 10
+      dry-run:
+        description: 'Only tell what would be done: no approval, no merge, no mail'
+        type: boolean
+        required: false
+        default: false
+      bot-client-id:
+        description: 'Client ID of the GitHub App that approves and merges'
+        type: string
+        required: true
+    secrets:
+      BOT_PRIVATE_KEY:
+        description: 'Private key of the GitHub App'
+        required: true
+      SMTP_HOST:
+        required: false
+      SMTP_PORT:
+        description: '465 by default; STARTTLS is used on any other port'
+        required: false
+      SMTP_USER:
+        required: false
+      SMTP_PASSWORD:
+        required: false
+      MAIL_FROM:
+        description: 'Sender, when it is not SMTP_USER'
+        required: false
+      MAIL_TO:
+        required: false
+
+permissions: {}
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    name: Check translations
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      verdict: ${{ steps.check.outputs.verdict }}
+      sha: ${{ steps.check.outputs.sha }}
+      reasons: ${{ steps.check.outputs.reasons }}
+
+    steps:
+      # the shared scripts, not the pull request
+      - uses: actions/checkout@v7
+        with:
+          repository: galette/.github
+          ref: main
+          persist-credentials: false
+
+      - name: Gettext tools
+        uses: ./actions/apt-install
+        with:
+          packages: gettext
+
+      - name: Check translations
+        id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          NUMBER: ${{ inputs.number }}
+          BRANCH: ${{ inputs.branch }}
+          BASE: ${{ inputs.base }}
+          PO_PATH: ${{ inputs.path }}
+          MAX_NEW: ${{ inputs.max-new }}
+          MAX_REWRITTEN: ${{ inputs.max-rewritten }}
+          MAX_UNFUZZIED: ${{ inputs.max-unfuzzied }}
+        run: |
+          python3 bin/weblate_merge.py check --repository "$REPOSITORY" --number "$NUMBER" \
+            --branch "$BRANCH" --base "$BASE" --path "$PO_PATH" \
+            --max-new "$MAX_NEW" --max-rewritten "$MAX_REWRITTEN" --max-unfuzzied "$MAX_UNFUZZIED"
+
+  merge:
+    runs-on: ubuntu-latest
+    name: Approve and merge
+    needs: check
+    if: needs.check.outputs.verdict == 'ok' && !inputs.dry-run
+    timeout-minutes: 10
+    permissions: {}
+    outputs:
+      result: ${{ steps.merge.outputs.result }}
+      reasons: ${{ steps.merge.outputs.reasons }}
+
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          repository: galette/.github
+          ref: main
+          persist-credentials: false
+
+      - name: Mint a bot token
+        id: app-token
+        uses: actions/create-github-app-token@v3
+        with:
+          client-id: ${{ inputs.bot-client-id }}
+          private-key: ${{ secrets.BOT_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: ${{ github.event.repository.name }}
+          permission-contents: write
+          permission-pull-requests: write
+
+      - name: Approve and merge the checked commit
+        id: merge
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          REVIEWER: ${{ steps.app-token.outputs.app-slug }}[bot]
+          REPOSITORY: ${{ github.repository }}
+          NUMBER: ${{ inputs.number }}
+          SHA: ${{ needs.check.outputs.sha }}
+        run: |
+          python3 bin/weblate_merge.py merge --repository "$REPOSITORY" --number "$NUMBER" \
+            --sha "$SHA" --reviewer "$REVIEWER"
+
+  notify:
+    runs-on: ubuntu-latest
+    name: Mail when not merged
+    needs: [check, merge]
+    # always(): also when a job above broke down
+    if: >-
+      always()
+      && needs.check.outputs.verdict != 'closed'
+      && !contains(fromJSON('["merged", "superseded"]'), needs.merge.outputs.result)
+      && !(inputs.dry-run && needs.check.outputs.verdict == 'ok')
+    timeout-minutes: 10
+    permissions:
+      pull-requests: write
+
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          repository: galette/.github
+          ref: main
+          persist-credentials: false
+
+      - name: Mail
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          NUMBER: ${{ inputs.number }}
+          VERDICT: ${{ needs.check.outputs.verdict }}
+          RESULT: ${{ needs.merge.outputs.result }}
+          REASONS: ${{ needs.merge.outputs.reasons || needs.check.outputs.reasons }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          DRY_RUN: ${{ inputs.dry-run && '--dry-run' || '' }}
+          SMTP_HOST: ${{ secrets.SMTP_HOST }}
+          SMTP_PORT: ${{ secrets.SMTP_PORT }}
+          SMTP_USER: ${{ secrets.SMTP_USER }}
+          SMTP_PASSWORD: ${{ secrets.SMTP_PASSWORD }}
+          MAIL_FROM: ${{ secrets.MAIL_FROM }}
+          MAIL_TO: ${{ secrets.MAIL_TO }}
+        run: |
+          python3 bin/weblate_merge.py notify --repository "$REPOSITORY" --number "$NUMBER" \
+            --verdict "$VERDICT" --result "$RESULT" --run-url "$RUN_URL" $DRY_RUN
+
+      # shown in red on the pull request, once the mail is sent
+      - name: Fail when the check did
+        if: needs.check.outputs.verdict == 'failed'
+        run: exit 1
