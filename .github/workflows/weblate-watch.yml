@@ -1,0 +1,70 @@
+name: Watch Weblate pull requests
+
+# Mails about the pull requests of Weblate left open without any verdict of
+# weblate-merge.yml: it did not run, or broke down before it could tell.
+
+on:
+  workflow_call:
+    inputs:
+      branch:
+        description: 'Branch Weblate pushes to'
+        type: string
+        required: true
+      hours:
+        description: 'Age of a pull request, in hours, above which a verdict is expected'
+        type: number
+        required: false
+        default: 24
+      dry-run:
+        description: 'Only tell what would be done'
+        type: boolean
+        required: false
+        default: false
+    secrets:
+      SMTP_HOST:
+        required: false
+      SMTP_PORT:
+        required: false
+      SMTP_USER:
+        required: false
+      SMTP_PASSWORD:
+        required: false
+      MAIL_FROM:
+        required: false
+      MAIL_TO:
+        required: false
+
+permissions: {}
+
+jobs:
+  watch:
+    runs-on: ubuntu-latest
+    name: Look for forgotten pull requests
+    timeout-minutes: 10
+    permissions:
+      pull-requests: write
+
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          repository: galette/.github
+          ref: main
+          persist-credentials: false
+
+      - name: Look for forgotten pull requests
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          BRANCH: ${{ inputs.branch }}
+          HOURS: ${{ inputs.hours }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          DRY_RUN: ${{ inputs.dry-run && '--dry-run' || '' }}
+          SMTP_HOST: ${{ secrets.SMTP_HOST }}
+          SMTP_PORT: ${{ secrets.SMTP_PORT }}
+          SMTP_USER: ${{ secrets.SMTP_USER }}
+          SMTP_PASSWORD: ${{ secrets.SMTP_PASSWORD }}
+          MAIL_FROM: ${{ secrets.MAIL_FROM }}
+          MAIL_TO: ${{ secrets.MAIL_TO }}
+        run: |
+          python3 bin/weblate_merge.py watch --repository "$REPOSITORY" \
+            --branch "$BRANCH" --hours "$HOURS" --run-url "$RUN_URL" $DRY_RUN

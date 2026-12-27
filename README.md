@@ -194,3 +194,24 @@ organization "Projects: read-only"), from the `GALETTE_BOT_CLIENT_ID` variable a
 `GALETTE_BOT_PRIVATE_KEY` secret. It also needs the `FIDER_API_KEY` secret (Fider
 administrator), the `FIDER_URL` variable and, optionally, `VOTES_FIELD_ID`. Run it by
 hand with the `dry-run` input to see what would change.
+
+### Merge Weblate pull request
+
+[`.github/workflows/weblate-merge.yml`](.github/workflows/weblate-merge.yml) approves and
+merges a pull request of Weblate, with a GitHub App, when:
+
+- it comes from Weblate and from its own branch, and only holds PO files;
+- they all compile, with `msgfmt --check`;
+- no translation adds a link or HTML its source string does not have;
+- it stays under the limits of new, changed, and "to check" translations.
+
+Otherwise it is left open and a mail is sent, once per state: the state is kept in a comment
+of the pull request. The subject of these mails starts with `[Galette Weblate]`.
+
+Call it on `pull_request_target`, and never check out the pull request there: its files are
+read as data, and only the checked commit is merged. The rules of the branch still apply.
+
+[`.github/workflows/weblate-watch.yml`](.github/workflows/weblate-watch.yml), to be scheduled,
+mails about the pull requests left open without any verdict.
+
+See `weblate-merge.yml` and `weblate-watch.yml` in Galette core for the calling workflows.
