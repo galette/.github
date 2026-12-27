@@ -1,7 +1,8 @@
 name: Watch Weblate pull requests
 
 # Mails about the pull requests of Weblate left open without any verdict of
-# weblate-merge.yml: it did not run, or broke down before it could tell.
+# weblate-merge.yml on their last commit: it did not run, or broke down before
+# it could tell.
 
 on:
   workflow_call:
@@ -11,15 +12,15 @@ on:
         type: string
         required: true
       hours:
-        description: 'Age of a pull request, in hours, above which a verdict is expected'
+        description: 'Age of the last push, in hours, above which a verdict is expected'
         type: number
         required: false
         default: 24
       dry-run:
-        description: 'Only tell what would be done'
+        description: 'Only tell what would be done; to be turned off explicitly'
         type: boolean
         required: false
-        default: false
+        default: true
     secrets:
       SMTP_HOST:
         required: false
@@ -42,6 +43,7 @@ jobs:
     name: Look for forgotten pull requests
     timeout-minutes: 10
     permissions:
+      contents: read
       pull-requests: write
 
     steps:

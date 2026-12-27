@@ -45,10 +45,10 @@ on:
         required: false
         default: 10
       dry-run:
-        description: 'Only tell what would be done: no approval, no merge, no mail'
+        description: 'Only tell what would be done: no approval, no merge, no mail; to be turned off explicitly'
         type: boolean
         required: false
-        default: false
+        default: true
       bot-client-id:
         description: 'Client ID of the GitHub App that approves and merges'
         type: string
@@ -123,7 +123,8 @@ jobs:
     needs: check
     if: needs.check.outputs.verdict == 'ok' && !inputs.dry-run
     timeout-minutes: 10
-    permissions: {}
+    permissions:
+      contents: read
     outputs:
       result: ${{ steps.merge.outputs.result }}
       reasons: ${{ steps.merge.outputs.reasons }}
@@ -170,6 +171,7 @@ jobs:
       && !(inputs.dry-run && needs.check.outputs.verdict == 'ok')
     timeout-minutes: 10
     permissions:
+      contents: read
       pull-requests: write
 
     steps:
@@ -185,6 +187,7 @@ jobs:
           REPOSITORY: ${{ github.repository }}
           NUMBER: ${{ inputs.number }}
           VERDICT: ${{ needs.check.outputs.verdict }}
+          SHA: ${{ needs.check.outputs.sha }}
           RESULT: ${{ needs.merge.outputs.result }}
           REASONS: ${{ needs.merge.outputs.reasons || needs.check.outputs.reasons }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
@@ -197,7 +200,7 @@ jobs:
           MAIL_TO: ${{ secrets.MAIL_TO }}
         run: |
           python3 bin/weblate_merge.py notify --repository "$REPOSITORY" --number "$NUMBER" \
-            --verdict "$VERDICT" --result "$RESULT" --run-url "$RUN_URL" $DRY_RUN
+            --verdict "$VERDICT" --sha "$SHA" --result "$RESULT" --run-url "$RUN_URL" $DRY_RUN
 
       # shown in red on the pull request, once the mail is sent
       - name: Fail when the check did
