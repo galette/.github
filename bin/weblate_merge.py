@@ -25,8 +25,9 @@ Used by the weblate-merge.yml and weblate-watch.yml reusable workflows:
     watch   mail about pull requests left open without any verdict
 
 The content of a pull request is not trusted: "check" only reads it as data,
-from git objects, and needs neither token nor secret. msgfmt compiles both
-sides, then the MO files are compared: what is checked is what users get.
+from git objects, with tools that are given neither token nor secret. msgfmt
+compiles both sides, then the MO files are compared: what is checked is what
+users get.
 """
 
 import argparse
@@ -35,6 +36,7 @@ import json
 import os
 import re
 import smtplib
+import ssl
 import struct
 import subprocess
 import sys
@@ -48,7 +50,7 @@ from email.utils import formataddr, formatdate, make_msgid
 AUTHOR = 'hosted-weblate[bot]'
 # states are kept in a comment of the pull request, by the workflow token
 COMMENTER = 'github-actions[bot]'
-MARKER = re.compile(r'<!-- weblate-merge: ([a-z-]+) -->')
+MARKER = re.compile(r'<!-- weblate-merge: ([a-z]+) ([0-9a-f]{40}) -->')
 SUBJECT = '[Galette Weblate]'
 
 STATES = {
@@ -62,16 +64,22 @@ STATES = {
 MAX_SIZE = 5 * 1024 * 1024
 MAX_REASONS = 30
 
-TAG = re.compile(r'<\s*[/!?]?\s*[a-z][^<>]*>?', re.I)
+# lengths are bounded: a very long word must not take ages
+TAG = re.compile(r'<(?:!|\?|/?[a-z])[^<>]*>?', re.I)
 ENTITY = re.compile(r'&(?:#x?[0-9a-f]+|lt|gt|quot|apos|colon|tab|newline|sol|lpar|rpar);?', re.I)
 LINK = re.compile(
-    r'(?:[a-z][a-z0-9+.-]*:)?//[^\s"\'<>()]+'
+    r'(?:\b[a-z][a-z0-9+.-]{0,30}:)?//[^\s"\'<>()]+'
     r'|\b(?:javascript|vbscript|data|mailto|tel):[^\s"\'<>()]+'
-    r'|\bwww\.[^\s"\'<>()]+'
-    r'|[\w.+-]+@[\w-]+(?:\.[\w-]+)+'
-    r'|\b(?:[a-z0-9-]+\.)+(?:com|net|org|info|biz|io|co|eu|fr|de|es|it|ru|uk|br|pt|si|se|no|top|xyz|site|online|shop|app|dev)\b',
+    # anything like a domain name, with neither scheme nor "www": evil.example/path
+    r'|(?<![^\W_])(?:[^\W_][\w-]{0,62}\.){1,10}[^\W\d_]{2,}\b(?:/[^\s"\'<>()]*)?',
     re.I
 )
+
+# headers Weblate and gettext change all the time; others decide how the file is read
+FREE_HEADERS = {
+    'project-id-version', 'report-msgid-bugs-to', 'pot-creation-date', 'po-revision-date',
+    'last-translator', 'language-team', 'x-generator',
+}
 
 
 class CheckError(Exception):
@@ -82,8 +90,14 @@ class CheckError(Exception):
 
 def run_git(git_dir, *args):
     return subprocess.run(
-        ['git', '--git-dir', git_dir, *args], check=True, capture_output=True, timeout=120
+        ['git', '--git-dir', git_dir, *args], check=True, capture_output=True, timeout=120, env=clean_env()
     ).stdout
+
+
+def clean_env():
+    """Environment of the tools that read the pull request: no token, messages in English"""
+    kept = {key: value for key, value in os.environ.items() if key in ('PATH', 'HOME', 'TMPDIR')}
+    return {**kept, 'LC_ALL': 'C.UTF-8', 'LANGUAGE': 'C'}
 
 
 def compile_po(content, *options):
@@ -92,7 +106,7 @@ def compile_po(content, *options):
         target = os.path.join(tmp, 'messages.mo')
         done = subprocess.run(
             ['msgfmt', *options, '-o', target, '-'], input=content, capture_output=True, timeout=120,
-            env={**os.environ, 'LC_ALL': 'C.UTF-8', 'LANGUAGE': 'C'}
+            env=clean_env()
         )
         if done.returncode != 0:
             # warnings on headers would hide the error
@@ -121,14 +135,50 @@ def read_mo(data):
         source = data[start:start + length].decode('utf-8')
         length, start = struct.unpack_from('<2I', data, targets + 8 * index)
         messages[source] = data[start:start + length].decode('utf-8')
-    messages.pop('', None)
     return messages
 
 
 def pot_sources(content):
     """Source strings of a POT file"""
-    filled = subprocess.run(['msgen', '-'], input=content, capture_output=True, timeout=120, check=True)
-    return set(compile_po(filled.stdout))
+    filled = subprocess.run(
+        ['msgen', '-'], input=content, capture_output=True, timeout=120, check=True, env=clean_env()
+    )
+    return set(compile_po(filled.stdout)) - {''}
+
+
+def valid_sources(content, pot):
+    """
+    Source strings whose translation is fine with the format flags of the POT file
+
+    The flags of the PO file cannot be relied on: without them, msgfmt does
+    not compare the placeholders of a translation with those of its source.
+    msgmerge takes them from the POT file, and marks wrong translations as
+    fuzzy: they are not in the MO file any more.
+    """
+    with tempfile.TemporaryDirectory() as tmp:
+        paths = [os.path.join(tmp, name) for name in ('messages.po', 'messages.pot')]
+        for path, data in zip(paths, (content, pot)):
+            with open(path, 'wb') as file:
+                file.write(data)
+        merged = subprocess.run(
+            ['msgmerge', '--quiet', '--no-fuzzy-matching', '-o', '-', *paths],
+            capture_output=True, timeout=120, env=clean_env()
+        )
+    if merged.returncode != 0:
+        raise CheckError(merged.stderr.decode('utf-8', 'replace').strip()[:1000] or 'msgmerge failed')
+    return set(compile_po(merged.stdout, '--check'))
+
+
+def changed_headers(before, after):
+    """Names of the headers that decide how the file is read, and have changed"""
+    def headers(messages):
+        pairs = (line.partition(':') for line in messages.get('', '').splitlines() if line.strip())
+        return {name.strip().lower(): ' '.join(value.split()) for name, _, value in pairs}
+    old, new = headers(before), headers(after)
+    return sorted(
+        name for name in old.keys() | new.keys()
+        if name not in FREE_HEADERS and old.get(name) != new.get(name)
+    )
 
 
 def added_markup(source, translation):
@@ -171,10 +221,27 @@ def changed_files(git_dir, base, head):
         yield status, mode, old, new, path
 
 
+def refused_change(status, mode, path, pattern):
+    """Why a change is not one of a translation, if it is not"""
+    name = excerpt(path, 120)
+    # fnmatch "*" goes through "/"
+    if not fnmatch.fnmatchcase(path, pattern) or path.count('/') != pattern.count('/'):
+        return f'{name}: not a translation file.'
+    if status not in ('A', 'M') or mode != '100644':
+        return f'{name}: removed, or not a regular file any more.'
+    return None
+
+
 def read_blob(git_dir, blob):
     if int(run_git(git_dir, 'cat-file', '-s', blob)) > MAX_SIZE:
         raise CheckError('file is too big')
     return run_git(git_dir, 'cat-file', 'blob', blob)
+
+
+def both_changed(git_dir, fork, head, tip):
+    """Files changed on both sides since the fork point"""
+    ours, theirs = ({change[4] for change in changed_files(git_dir, fork, side)} for side in (head, tip))
+    return sorted(ours & theirs)
 
 
 def check_translations(git_dir, base, head, pattern, limits):
@@ -185,15 +252,22 @@ def check_translations(git_dir, base, head, pattern, limits):
     if not files:
         failures.append('No change found.')
 
+    # commits are kept by the merge: what one adds and another removes would stay in history
+    for line in run_git(git_dir, 'rev-list', '--reverse', '--parents', f'{base}..{head}').decode().splitlines():
+        commit, *parents = line.split()
+        if len(parents) != 1:
+            failures.append(f'{commit[:9]}: merge commit.')
+            continue
+        for status, mode, _, _, path in changed_files(git_dir, parents[0], commit):
+            reason = refused_change(status, mode, path, pattern)
+            if reason:
+                failures.append(f'{commit[:9]}: {reason}')
+
     pots = {}
     for status, mode, old, new, path in files:
         name = excerpt(path, 120)
-        # fnmatch "*" goes through "/"
-        if not fnmatch.fnmatchcase(path, pattern) or path.count('/') != pattern.count('/'):
-            failures.append(f'{name}: not a translation file.')
-            continue
-        if status not in ('A', 'M') or mode != '100644':
-            failures.append(f'{name}: removed, or not a regular file any more.')
+        if refused_change(status, mode, path, pattern):
+            # told with its commit
             continue
 
         try:
@@ -217,15 +291,31 @@ def check_translations(git_dir, base, head, pattern, limits):
             failures.append(f'{name}: no POT file on the base branch.')
             continue
         if pot not in pots:
-            pots[pot] = pot_sources(run_git(git_dir, 'cat-file', 'blob', f'{base}:{pot}'))
+            template = run_git(git_dir, 'cat-file', 'blob', f'{base}:{pot}')
+            pots[pot] = (template, pot_sources(template))
+        template, sources = pots[pot]
+        try:
+            valid = valid_sources(content, template)
+        except CheckError as error:
+            failures.append(f'{name}: {excerpt(str(error), 500)}')
+            continue
+        failures += [
+            f'{name}: wrong placeholders in the translation of "{excerpt(source)}".'
+            for source in after if source in sources and source not in valid
+        ]
+
+        if status == 'M':
+            headers = changed_headers(before, after)
+            if headers:
+                reviews.append(f'{name}: changed headers ({excerpt(", ".join(headers), 200)}).')
 
         for source, text in after.items():
-            if before.get(source) == text:
+            if source == '' or before.get(source) == text:
                 continue
             counts['rewritten' if source in before else 'new'] += 1
             if fuzzy.get(source) == text:
                 counts['unfuzzied'] += 1
-            if source not in pots[pot]:
+            if source not in sources:
                 reviews.append(f'{name}: unknown source string "{excerpt(source)}".')
             markup = added_markup(source, text)
             if markup:
@@ -233,7 +323,7 @@ def check_translations(git_dir, base, head, pattern, limits):
                     f'{name}: {excerpt(", ".join(markup), 200)} added in the translation of "{excerpt(source)}".'
                 )
         # erased while the source string is still there
-        counts['rewritten'] += sum(1 for source in before if source not in after and source in pots[pot])
+        counts['rewritten'] += sum(1 for source in before if source not in after and source in sources)
 
     labels = {
         'new': 'new translations',
@@ -319,16 +409,28 @@ def command_check(args):
     head = pull['head']['sha']
     result = {'verdict': 'failed', 'reasons': check_origin(pull, args.repository, args.base, args.branch), 'counts': {}}
     if not result['reasons']:
-        compared = api(f"repos/{args.repository}/compare/{pull['base']['sha']}...{head}?per_page=1")
+        # the base commit of the pull request only follows pushes on its own branch
+        tip = api(f'repos/{args.repository}/commits/{args.base}')['sha']
+        compared = api(f'repos/{args.repository}/compare/{tip}...{head}?per_page=1')
         fork = compared['merge_base_commit']['sha']
         with tempfile.TemporaryDirectory() as git_dir:
             subprocess.run(['git', 'init', '--quiet', '--bare', git_dir], check=True)
             # objects only: nothing of the pull request is ever checked out
             run_git(
+                git_dir, 'fetch', '--quiet', f"--depth={compared['ahead_by'] + 1}", '--no-tags',
+                f'https://github.com/{args.repository}.git', head
+            )
+            run_git(
                 git_dir, 'fetch', '--quiet', '--depth=1', '--no-tags',
-                f'https://github.com/{args.repository}.git', fork, head
+                f'https://github.com/{args.repository}.git', tip
             )
             result = check_translations(git_dir, fork, head, args.path, limits_of(args))
+            moved = both_changed(git_dir, fork, head, tip)
+            if moved:
+                # what the merge would give has not been checked
+                result['reasons'] += [f'{excerpt(path, 120)}: also changed on {args.base} since.' for path in moved]
+                if result['verdict'] == 'ok':
+                    result['verdict'] = 'review'
     summary(
         f"### Weblate pull request #{args.number}: {result['verdict']}\n\n"
         f"Commit {head}, {json.dumps(result['counts'])}\n\n```\n{report(result['reasons'])}\n```"
@@ -372,12 +474,12 @@ def command_merge(args):
 # --- mails
 
 def last_state(comments):
-    """Last state written by the workflow, with its comment; anybody can write a marker"""
+    """Last state written by the workflow: state, commit, comment. Anybody can write a marker"""
     for comment in reversed(comments):
         found = MARKER.search(comment['body'] or '')
         if found and comment['user'] and comment['user']['login'] == COMMENTER:
-            return found.group(1), comment['id']
-    return None, None
+            return found.group(1), found.group(2), comment
+    return None, None, None
 
 
 def send_mail(repository, number, state, reasons, run_url):
@@ -400,36 +502,45 @@ def send_mail(repository, number, state, reasons, run_url):
         + 'No other mail will be sent as long as the state is the same.\n'
     )
     port = int(os.environ.get('SMTP_PORT') or 465)
+    # smtplib checks no certificate by itself
+    context = ssl.create_default_context()
     if port == 465:
-        server = smtplib.SMTP_SSL(os.environ['SMTP_HOST'], port, timeout=30)
+        server = smtplib.SMTP_SSL(os.environ['SMTP_HOST'], port, timeout=30, context=context)
     else:
         server = smtplib.SMTP(os.environ['SMTP_HOST'], port, timeout=30)
     with server:
         if port != 465:
-            server.starttls()
+            server.starttls(context=context)
         server.login(os.environ['SMTP_USER'], os.environ['SMTP_PASSWORD'])
         server.send_message(message)
 
 
-def notify(args, number, state, reasons):
-    """Mail, then keep the state: a mail that failed is tried again next time"""
+def notify(args, number, state, sha, reasons):
+    """
+    Mail when the state changes, and keep it with the checked commit
+
+    The comment always tells about the last commit, even without a new mail.
+    It is written after the mail: a mail that failed is tried again next time.
+    """
     comments = api(f'repos/{args.repository}/issues/{number}/comments?per_page=100', paginate=True)
-    previous, comment = last_state(comments)
-    if previous == state:
-        print(f'#{number} is still "{state}", no mail.')
-        return
-    if args.dry_run:
-        summary(f'Dry run: a mail would be sent for #{number}, "{state}".')
-        return
-    send_mail(args.repository, number, state, reasons, args.run_url)
-    body = f'<!-- weblate-merge: {state} -->\nNot merged automatically: {STATES[state]}.'
+    previous, _, comment = last_state(comments)
+    body = f'<!-- weblate-merge: {state} {sha} -->\nNot merged automatically: {STATES[state]} ({sha[:9]}).'
     if reasons:
         body += f'\n\n```\n{reasons}\n```'
-    if comment:
-        api(f'repos/{args.repository}/issues/comments/{comment}', 'PATCH', body=body)
+
+    if args.dry_run:
+        done = 'no new mail' if previous == state else 'a mail would be sent'
+        summary(f'Dry run: {done} for #{number}, "{state}".')
+        return
+    if previous == state:
+        summary(f'#{number} is still "{state}", no mail.')
     else:
+        send_mail(args.repository, number, state, reasons, args.run_url)
+        summary(f'Mail sent for #{number}, "{state}".')
+    if comment is None:
         api(f'repos/{args.repository}/issues/{number}/comments', 'POST', body=body)
-    summary(f'Mail sent for #{number}, "{state}".')
+    elif comment['body'] != body:
+        api(f"repos/{args.repository}/issues/comments/{comment['id']}", 'PATCH', body=body)
 
 
 def command_notify(args):
@@ -437,11 +548,18 @@ def command_notify(args):
     if state == 'refused' and args.result != 'refused':
         # approval or merge step broken
         state = 'error'
-    if api(f'repos/{args.repository}/pulls/{args.number}')['state'] != 'open':
+    pull = api(f'repos/{args.repository}/pulls/{args.number}')
+    if pull['state'] != 'open':
         print('Not open any more, no mail.')
         return
     reasons = json.loads(os.environ.get('REASONS') or '""')
-    notify(args, args.number, state, reasons)
+    # no checked commit when the check broke down
+    notify(args, args.number, state, args.sha or pull['head']['sha'], reasons)
+
+
+def last_push(repository, branch):
+    pushes = api(f'repos/{repository}/activity?ref=refs/heads/{branch}&per_page=1')
+    return datetime.fromisoformat(pushes[0]['timestamp']) if pushes else None
 
 
 def command_watch(args):
@@ -451,12 +569,16 @@ def command_watch(args):
         f'repos/{args.repository}/pulls?state=open&per_page=100&head={owner}:{args.branch}', paginate=True
     )
     for pull in pulls:
-        if pull['user']['login'] != AUTHOR or datetime.fromisoformat(pull['created_at']) > limit:
+        if pull['user']['login'] != AUTHOR:
             continue
         comments = api(f"repos/{args.repository}/issues/{pull['number']}/comments?per_page=100", paginate=True)
-        # any state means that a mail has been sent already
-        if last_state(comments)[0] is None:
-            notify(args, pull['number'], 'stalled', '')
+        head = pull['head']['sha']
+        if last_state(comments)[1] == head:
+            # this commit has its verdict
+            continue
+        pushed = last_push(args.repository, args.branch) or datetime.fromisoformat(pull['created_at'])
+        if pushed <= limit:
+            notify(args, pull['number'], 'stalled', head, '')
 
 
 def limits_of(args):
@@ -490,6 +612,7 @@ def main():
 
     sub = command('notify', command_notify)
     sub.add_argument('--verdict', default='')
+    sub.add_argument('--sha', default='')
     sub.add_argument('--result', default='')
     sub.add_argument('--run-url', default='')
     sub.add_argument('--dry-run', action='store_true')
