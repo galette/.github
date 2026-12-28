@@ -211,6 +211,7 @@ of the pull request, that always tells about the last commit. The subject of the
 
 Call it on `pull_request_target`, and never check out the pull request there: its files are
 read as data, and only the checked commit is merged. The rules of the branch still apply.
+The checks these rules require are waited for, 20 minutes at most; others are not.
 It only tells what it would do unless `dry-run` is set to `false`.
 
 The rules of the branch must dismiss stale approvals on push: the approval of the bot is
