@@ -22,7 +22,8 @@ Used by the weblate-merge.yml and weblate-watch.yml reusable workflows:
     check   compare the PO files of a pull request with those of its base
     merge   approve the checked commit, and merge that commit only
     notify  mail when a pull request is left open, once per state
-    watch   mail about pull requests left open without any verdict
+    watch   mail about pull requests left open without any verdict, and about
+            merged ones the base branch fails since
 
 The content of a pull request is not trusted: "check" only reads it as data,
 from git objects, with tools that are given neither token nor secret. msgfmt
@@ -54,11 +55,12 @@ MARKER = re.compile(r'<!-- weblate-merge: ([a-z]+) ([0-9a-f]{40}) -->')
 SUBJECT = '[Galette Weblate]'
 
 STATES = {
-    'failed': 'the check of translations has failed',
-    'review': 'translations need a look before merging',
-    'refused': 'GitHub refused the merge',
-    'error': 'the workflow broke down',
-    'stalled': 'no verdict, the workflow may not run any more',
+    'failed': 'not merged, the check of translations has failed',
+    'review': 'not merged, translations need a look before',
+    'refused': 'not merged, GitHub refused it',
+    'error': 'not merged, the workflow broke down',
+    'stalled': 'not merged, no verdict: the workflow may not run any more',
+    'broken': 'merged, but the base branch fails since',
 }
 
 MAX_SIZE = 5 * 1024 * 1024
@@ -68,10 +70,11 @@ MAX_REASONS = 30
 TAG = re.compile(r'<(?:!|\?|/?[a-z])[^<>]*>?', re.I)
 ENTITY = re.compile(r'&(?:#x?[0-9a-f]+|lt|gt|quot|apos|colon|tab|newline|sol|lpar|rpar);?', re.I)
 LINK = re.compile(
-    r'(?:\b[a-z][a-z0-9+.-]{0,30}:)?//[^\s"\'<>()]+'
-    r'|\b(?:javascript|vbscript|data|mailto|tel):[^\s"\'<>()]+'
+    # up to the next space, whatever is in: quotes and brackets may hide another host
+    r'(?:\b[a-z][a-z0-9+.-]{0,30}:)?//[^\s<>]+'
+    r'|\b(?:javascript|vbscript|data|mailto|tel):[^\s<>]+'
     # anything like a domain name, with neither scheme nor "www": evil.example/path
-    r'|(?<![^\W_])(?:[^\W_][\w-]{0,62}\.){1,10}[^\W\d_]{2,}\b(?:/[^\s"\'<>()]*)?',
+    r'|(?<![^\W_])(?:[^\W_][\w-]{0,62}[.。．｡]){1,10}[^\W\d_]{2,}\b(?:/[^\s<>]*)?',
     re.I
 )
 
@@ -172,8 +175,13 @@ def valid_sources(content, pot):
 def changed_headers(before, after):
     """Names of the headers that decide how the file is read, and have changed"""
     def headers(messages):
-        pairs = (line.partition(':') for line in messages.get('', '').splitlines() if line.strip())
-        return {name.strip().lower(): ' '.join(value.split()) for name, _, value in pairs}
+        # every value: which one is used, when a header is repeated, depends on the reader
+        values = {}
+        for line in messages.get('', '').splitlines():
+            name, _, value = line.partition(':')
+            if name.strip():
+                values.setdefault(name.strip().lower(), []).append(' '.join(value.split()))
+        return values
     old, new = headers(before), headers(after)
     return sorted(
         name for name in old.keys() | new.keys()
@@ -187,9 +195,11 @@ def added_markup(source, translation):
     found = set()
     for pattern in (TAG, ENTITY, LINK):
         def items(text, pattern=pattern):
-            found = (re.sub(r'\s+', ' ', match.group(0)).lower() for match in pattern.finditer(text))
-            # <br/> is the same as <br>, and a link may end a sentence
-            return {re.sub(r' ?/>$', '>', item).rstrip('.,;:!? ') for item in found}
+            found = (re.sub(r'\s+', ' ', match.group(0)) for match in pattern.finditer(text))
+            # <br/> is the same as <br>, and a link may end a sentence or a quotation
+            found = (re.sub(r' ?/>$', '>', item).rstrip('.,;:!? )"\'»“”’') for item in found)
+            # case matters in a link
+            return {item.lower() if pattern is ENTITY else item for item in found}
         found |= items(translation) - items(source)
     return sorted(found)
 
@@ -219,6 +229,11 @@ def changed_files(git_dir, base, head):
     for meta, path in zip(fields[::2], fields[1::2]):
         _, mode, old, new, status = meta.lstrip(':').split(' ')
         yield status, mode, old, new, path
+
+
+def repeated_headers(messages):
+    names = [line.partition(':')[0].strip().lower() for line in messages.get('', '').splitlines()]
+    return sorted({name for name in names if name and names.count(name) > 1})
 
 
 def refused_change(status, mode, path, pattern):
@@ -304,10 +319,9 @@ def check_translations(git_dir, base, head, pattern, limits):
             for source in after if source in sources and source not in valid
         ]
 
-        if status == 'M':
-            headers = changed_headers(before, after)
-            if headers:
-                reviews.append(f'{name}: changed headers ({excerpt(", ".join(headers), 200)}).')
+        headers = changed_headers(before, after) if status == 'M' else repeated_headers(after)
+        if headers:
+            reviews.append(f'{name}: changed or repeated headers ({excerpt(", ".join(headers), 200)}).')
 
         for source, text in after.items():
             if source == '' or before.get(source) == text:
@@ -495,7 +509,7 @@ def send_mail(repository, number, state, reasons, run_url):
     message['Message-ID'] = make_msgid(domain=sender.rpartition('@')[2])
     message['Auto-Submitted'] = 'auto-generated'
     message.set_content(
-        f'The Weblate pull request #{number} of {repository} has not been merged: {STATES[state]}.\n\n'
+        f'Weblate pull request #{number} of {repository}: {STATES[state]}.\n\n'
         f'https://github.com/{repository}/pull/{number}\n\n'
         + (f'{reasons}\n\n' if reasons else '')
         + (f'Run: {run_url}\n\n' if run_url else '')
@@ -524,7 +538,7 @@ def notify(args, number, state, sha, reasons):
     """
     comments = api(f'repos/{args.repository}/issues/{number}/comments?per_page=100', paginate=True)
     previous, _, comment = last_state(comments)
-    body = f'<!-- weblate-merge: {state} {sha} -->\nNot merged automatically: {STATES[state]} ({sha[:9]}).'
+    body = f'<!-- weblate-merge: {state} {sha} -->\n{STATES[state].capitalize()} ({sha[:9]}).'
     if reasons:
         body += f'\n\n```\n{reasons}\n```'
 
@@ -562,6 +576,33 @@ def last_push(repository, branch):
     return datetime.fromisoformat(pushes[0]['timestamp']) if pushes else None
 
 
+def watch_merged(args, owner):
+    """
+    Mail about the merged pull requests whose merge commit fails on the base branch
+
+    Tests read some translations, and nobody is told about the runs of a push
+    made by an application.
+    """
+    limit = datetime.now(timezone.utc) - timedelta(days=args.merged_days)
+    pulls = api(
+        f'repos/{args.repository}/pulls?state=closed&base={args.base}&head={owner}:{args.branch}'
+        '&sort=updated&direction=desc&per_page=50'
+    )
+    for pull in pulls:
+        if pull['user']['login'] != AUTHOR or not pull['merged_at']:
+            continue
+        if datetime.fromisoformat(pull['merged_at']) < limit:
+            continue
+        sha = pull['merge_commit_sha']
+        runs = api(f'repos/{args.repository}/actions/runs?head_sha={sha}&event=push&per_page=100')['workflow_runs']
+        failed = [
+            f"{run['name']}: {run['html_url']}" for run in runs
+            if run['head_branch'] == args.base and run['conclusion'] in ('failure', 'timed_out', 'startup_failure')
+        ]
+        if failed:
+            notify(args, pull['number'], 'broken', sha, report(failed))
+
+
 def command_watch(args):
     limit = datetime.now(timezone.utc) - timedelta(hours=args.hours)
     owner = args.repository.split('/')[0]
@@ -579,6 +620,8 @@ def command_watch(args):
         pushed = last_push(args.repository, args.branch) or datetime.fromisoformat(pull['created_at'])
         if pushed <= limit:
             notify(args, pull['number'], 'stalled', head, '')
+
+    watch_merged(args, owner)
 
 
 def limits_of(args):
@@ -619,7 +662,9 @@ def main():
 
     sub = command('watch', command_watch, number=False)
     sub.add_argument('--branch', required=True)
+    sub.add_argument('--base', default='develop')
     sub.add_argument('--hours', type=int, default=24)
+    sub.add_argument('--merged-days', type=int, default=7)
     sub.add_argument('--run-url', default='')
     sub.add_argument('--dry-run', action='store_true')
 
