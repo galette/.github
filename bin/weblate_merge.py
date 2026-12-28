@@ -538,7 +538,7 @@ def notify(args, number, state, sha, reasons):
     """
     comments = api(f'repos/{args.repository}/issues/{number}/comments?per_page=100', paginate=True)
     previous, _, comment = last_state(comments)
-    body = f'<!-- weblate-merge: {state} {sha} -->\n{STATES[state].capitalize()} ({sha[:9]}).'
+    body = f'<!-- weblate-merge: {state} {sha} -->\n{STATES[state][0].upper()}{STATES[state][1:]} ({sha[:9]}).'
     if reasons:
         body += f'\n\n```\n{reasons}\n```'
 
@@ -576,6 +576,40 @@ def last_push(repository, branch):
     return datetime.fromisoformat(pushes[0]['timestamp']) if pushes else None
 
 
+def next_run(args, workflow, since):
+    """First run of a workflow that went to its end on the base branch since a date"""
+    path = (
+        f'repos/{args.repository}/actions/workflows/{workflow}/runs'
+        f'?event=push&branch={args.base}&created=%3E%3D{since}&per_page=100'
+    )
+    # last runs come first: start from the last page
+    page = max(1, -(-api(path)['total_count'] // 100))
+    while page > 0:
+        for run in reversed(api(f'{path}&page={page}')['workflow_runs']):
+            if run['conclusion'] not in (None, 'cancelled'):
+                return run
+        page -= 1
+    return None
+
+
+def base_runs(args, pull):
+    """
+    Runs of the base branch that tell about a merged pull request
+
+    A run cancelled by the next push is replaced with the first one of the same
+    workflow that went to its end since.
+    """
+    path = f"repos/{args.repository}/actions/runs?event=push&per_page=100&head_sha={pull['merge_commit_sha']}"
+    runs = [run for run in api(path)['workflow_runs'] if run['head_branch'] == args.base]
+    cancelled = {run['workflow_id'] for run in runs if run['conclusion'] == 'cancelled'}
+    found = {run['workflow_id']: run for run in runs if run['conclusion'] not in (None, 'cancelled')}
+    for workflow in cancelled - found.keys():
+        run = next_run(args, workflow, pull['merged_at'])
+        if run:
+            found[workflow] = run
+    return list(found.values())
+
+
 def watch_merged(args, owner):
     """
     Mail about the merged pull requests whose merge commit fails on the base branch
@@ -588,19 +622,22 @@ def watch_merged(args, owner):
         f'repos/{args.repository}/pulls?state=closed&base={args.base}&head={owner}:{args.branch}'
         '&sort=updated&direction=desc&per_page=50'
     )
-    for pull in pulls:
-        if pull['user']['login'] != AUTHOR or not pull['merged_at']:
-            continue
-        if datetime.fromisoformat(pull['merged_at']) < limit:
-            continue
-        sha = pull['merge_commit_sha']
-        runs = api(f'repos/{args.repository}/actions/runs?head_sha={sha}&event=push&per_page=100')['workflow_runs']
+    merged = [
+        pull for pull in pulls
+        if pull['user']['login'] == AUTHOR and pull['merged_at']
+        and datetime.fromisoformat(pull['merged_at']) >= limit
+    ]
+    # last merged first: a run several pull requests share is told once, on the closest one
+    told = set()
+    for pull in sorted(merged, key=lambda pull: pull['merged_at'], reverse=True):
         failed = [
-            f"{run['name']}: {run['html_url']}" for run in runs
-            if run['head_branch'] == args.base and run['conclusion'] in ('failure', 'timed_out', 'startup_failure')
+            run for run in base_runs(args, pull)
+            if run['conclusion'] in ('failure', 'timed_out', 'startup_failure') and run['id'] not in told
         ]
         if failed:
-            notify(args, pull['number'], 'broken', sha, report(failed))
+            told |= {run['id'] for run in failed}
+            reasons = report([f"{run['name']}: {run['html_url']}" for run in failed])
+            notify(args, pull['number'], 'broken', pull['merge_commit_sha'], reasons)
 
 
 def command_watch(args):
