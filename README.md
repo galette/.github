@@ -213,7 +213,12 @@ Call it on `pull_request_target`, and never check out the pull request there: it
 read as data, and only the checked commit is merged. The rules of the branch still apply.
 It only tells what it would do unless `dry-run` is set to `false`.
 
+The rules of the branch must dismiss stale approvals on push: the approval of the bot is
+never withdrawn otherwise. Anything like a domain name is taken for a link, some
+abbreviations and file names included ("p.ex.", "dd.mm.yyyy"): these are left to a human.
+
 [`.github/workflows/weblate-watch.yml`](.github/workflows/weblate-watch.yml), to be scheduled,
-mails about the pull requests left open without any verdict on their last commit.
+mails about the pull requests left open without any verdict on their last commit, and about
+those the base branch fails since they were merged.
 
 See `weblate-merge.yml` and `weblate-watch.yml` in Galette core for the calling workflows.

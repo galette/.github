@@ -2,7 +2,7 @@ name: Watch Weblate pull requests
 
 # Mails about the pull requests of Weblate left open without any verdict of
 # weblate-merge.yml on their last commit: it did not run, or broke down before
-# it could tell.
+# it could tell. Also mails when the base branch fails since one was merged.
 
 on:
   workflow_call:
@@ -11,6 +11,11 @@ on:
         description: 'Branch Weblate pushes to'
         type: string
         required: true
+      base:
+        description: 'Branch the pull requests are merged into'
+        type: string
+        required: false
+        default: 'develop'
       hours:
         description: 'Age of the last push, in hours, above which a verdict is expected'
         type: number
@@ -43,6 +48,7 @@ jobs:
     name: Look for forgotten pull requests
     timeout-minutes: 10
     permissions:
+      actions: read
       contents: read
       pull-requests: write
 
@@ -58,6 +64,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           REPOSITORY: ${{ github.repository }}
           BRANCH: ${{ inputs.branch }}
+          BASE: ${{ inputs.base }}
           HOURS: ${{ inputs.hours }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
           DRY_RUN: ${{ inputs.dry-run && '--dry-run' || '' }}
@@ -69,4 +76,4 @@ jobs:
           MAIL_TO: ${{ secrets.MAIL_TO }}
         run: |
           python3 bin/weblate_merge.py watch --repository "$REPOSITORY" \
-            --branch "$BRANCH" --hours "$HOURS" --run-url "$RUN_URL" $DRY_RUN
+            --branch "$BRANCH" --base "$BASE" --hours "$HOURS" --run-url "$RUN_URL" $DRY_RUN
