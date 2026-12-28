@@ -32,7 +32,6 @@ users get.
 """
 
 import argparse
-import fnmatch
 import json
 import os
 import re
@@ -78,11 +77,18 @@ LINK = re.compile(
     re.I
 )
 
+# what GitHub answers to a merge; anything else is an actual refusal
+PENDING_CHECK = re.compile(r'status checks? .*\b(?:expected|in progress|pending|queued|waiting)\b', re.I)
+
 # headers Weblate and gettext change all the time; others decide how the file is read
 FREE_HEADERS = {
     'project-id-version', 'report-msgid-bugs-to', 'pot-creation-date', 'po-revision-date',
     'last-translator', 'language-team', 'x-generator',
 }
+
+
+# as Sphinx does
+NESTED_PO = re.compile(r'((?:[^/]+/)*)[^/]+/LC_MESSAGES/(.+)\.po', re.S)
 
 
 class CheckError(Exception):
@@ -212,7 +218,15 @@ def excerpt(text, length=80):
 
 
 def find_pot(git_dir, base, path):
-    """POT file of a PO file, as it is on the base: galette_fr.po -> galette.pot"""
+    """
+    POT file of a PO file, as it is on the base
+
+    galette_fr.po -> galette.pot, or fr/LC_MESSAGES/some/page.po -> some/page.pot
+    """
+    nested = NESTED_PO.fullmatch(path)
+    if nested:
+        pot = f'{nested.group(1)}{nested.group(2)}.pot'
+        return pot if run_git(git_dir, 'ls-tree', '--name-only', '-z', base, pot) else None
     directory, name = os.path.split(path)
     listing = run_git(git_dir, 'ls-tree', '--name-only', '-z', base, directory + '/' if directory else '.')
     pots = [
@@ -236,11 +250,17 @@ def repeated_headers(messages):
     return sorted({name for name in names if name and names.count(name) > 1})
 
 
+def path_matches(path, pattern):
+    """As a shell does: "*" stays in a directory, "**/" is any number of them"""
+    parts = {'**/': '(?:[^/]+/)*', '*': '[^/]*'}
+    regex = ''.join(parts.get(part, re.escape(part)) for part in re.split(r'(\*\*/|\*)', pattern))
+    return re.fullmatch(regex, path) is not None
+
+
 def refused_change(status, mode, path, pattern):
     """Why a change is not one of a translation, if it is not"""
     name = excerpt(path, 120)
-    # fnmatch "*" goes through "/"
-    if not fnmatch.fnmatchcase(path, pattern) or path.count('/') != pattern.count('/'):
+    if not path_matches(path, pattern):
         return f'{name}: not a translation file.'
     if status not in ('A', 'M') or mode != '100644':
         return f'{name}: removed, or not a regular file any more.'
@@ -464,9 +484,12 @@ def command_merge(args):
         api(f'{pull_path}/reviews', 'POST', event='APPROVE', commit_id=args.sha)
 
     message = ''
-    for attempt in range(4):
+    attempts, waited = 0, 0
+    while attempts < 4 and waited < args.wait * 60:
         # GitHub takes a while to know a pull request can be merged
-        time.sleep(5 if attempt == 0 else 15)
+        delay = 15 if message else 5
+        time.sleep(delay)
+        waited += delay
         try:
             api(f'{pull_path}/merge', 'PUT', sha=args.sha, merge_method=args.method)
             summary(f'Merged at {args.sha}.')
@@ -475,6 +498,9 @@ def command_merge(args):
         except GitHubError as error:
             message = str(error)
             print(message, file=sys.stderr)
+        # a check the branch requires may still run: try again until it ends
+        if not PENDING_CHECK.search(message):
+            attempts += 1
         pull = api(pull_path)
         if pull['state'] != 'open' or pull['head']['sha'] != args.sha:
             # closed, or pushed again: the next run takes care of it
@@ -689,6 +715,7 @@ def main():
     sub.add_argument('--sha', required=True)
     sub.add_argument('--reviewer', required=True)
     sub.add_argument('--method', default='rebase', choices=['rebase', 'squash'])
+    sub.add_argument('--wait', type=int, default=20, help='minutes to wait for the required checks')
 
     sub = command('notify', command_notify)
     sub.add_argument('--verdict', default='')

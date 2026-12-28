@@ -16,7 +16,7 @@ on:
         type: number
         required: true
       path:
-        description: 'Pattern of the PO files; "*" does not go through directories'
+        description: 'Pattern of the PO files; "*" does not go through directories, "**/" does'
         type: string
         required: false
         default: 'lang/*.po'
@@ -122,7 +122,8 @@ jobs:
     name: Approve and merge
     needs: check
     if: needs.check.outputs.verdict == 'ok' && !inputs.dry-run
-    timeout-minutes: 10
+    # the checks the branch requires are waited for, 20 minutes at most
+    timeout-minutes: 30
     permissions:
       contents: read
     outputs:
