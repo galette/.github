@@ -204,6 +204,7 @@ merges a pull request of Weblate, with a GitHub App, when:
 - they all compile, with `msgfmt --check` and the format flags of the POT file;
 - the headers that decide how they are read have not changed, and the base branch has not changed them meanwhile;
 - no translation adds a link or HTML its source string does not have;
+- no translation holds characters escaped by a spreadsheet, like `_x000D_`;
 - it stays under the limits of new, changed, and "to check" translations.
 
 Otherwise it is left open and a mail is sent, once per state: the state is kept in a comment

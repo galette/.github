@@ -77,6 +77,9 @@ LINK = re.compile(
     re.I
 )
 
+# characters as spreadsheets escape them: "_x000D_" is a carriage return
+SPREADSHEET_ESCAPE = re.compile(r'_x[0-9a-f]{4}_', re.I)
+
 # what GitHub answers to a merge; anything else is an actual refusal
 PENDING_CHECK = re.compile(r'status checks? .*\b(?:expected|in progress|pending|queued|waiting)\b', re.I)
 
@@ -351,6 +354,12 @@ def check_translations(git_dir, base, head, pattern, limits):
                 counts['unfuzzied'] += 1
             if source not in sources:
                 reviews.append(f'{name}: unknown source string "{excerpt(source)}".')
+            escapes = set(SPREADSHEET_ESCAPE.findall(text)) - set(SPREADSHEET_ESCAPE.findall(source))
+            if escapes:
+                failures.append(
+                    f'{name}: {excerpt(", ".join(sorted(escapes)), 200)} left by a spreadsheet '
+                    f'in the translation of "{excerpt(source)}".'
+                )
             markup = added_markup(source, text)
             if markup:
                 reviews.append(
