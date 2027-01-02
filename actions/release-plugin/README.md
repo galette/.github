@@ -90,6 +90,22 @@ branch, so a plugin whose development branch has another name needs
 To rehearse without touching tags, run the workflow manually with `dry-run: true`: the
 archive is uploaded as a workflow artifact and nothing is published.
 
+## Release notes
+
+The notes of the release are the section of `ChangeLog` for the released version, read in
+the tree of the tag, followed by a link to the comparison with the previous version:
+
+```
+* 2027-01-02 - 1.2.2
+- Fix subscriptions list sort from columns headers
+```
+
+- **No section, or an empty one**: the notes are only the link, and the workflow warns.
+- **No `ChangeLog` at the root**: GitHub generates the notes from the pull requests.
+
+They are composed before the build and shown in the log, in `dry-run` too. A release created
+by hand before the workflow runs keeps its own notes.
+
 ## Announcing the release
 
 When `mastodon-token` and `mastodon-instance` are both set, and only for the
